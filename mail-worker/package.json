@@ -1,6 +1,6 @@
 {
 	"name": "otsmail-worker",
-	"version": "0.2.0",
+	"version": "0.3.4",
 	"private": true,
 	"scripts": {
 		"dev": "wrangler dev --config wrangler-dev.toml",
