@@ -84,6 +84,10 @@
               </div>
             </div>
             <div class="ai-header-actions">
+              <button class="ai-min" type="button" :aria-label="t('aiMenuTitle')" :title="t('aiMenuTitle')"
+                      @click="consoleOpen = true">
+                <Icon icon="ph:gear-six" width="16" height="16"/>
+              </button>
               <button class="ai-min" type="button"
                       :aria-label="bubbleOn ? t('aiBubbleOff') : t('aiBubbleOn')"
                       :title="bubbleOn ? t('aiBubbleOff') : t('aiBubbleOn')"
@@ -138,10 +142,30 @@
                 <span v-if="!action.ok">· {{ action.error }}</span>
               </li>
             </ul>
+            <div class="ai-pending" v-if="message.pending && message.pending.length">
+              <div v-for="(item, i) in message.pending" :key="i" class="ai-pending-item">
+                <div class="ai-pending-title">
+                  <strong>{{ item.toolName }}</strong>
+                  <span v-if="item.note" class="ai-pending-note">{{ item.note }}</span>
+                </div>
+                <pre class="ai-pending-args">{{ prettyArgs(item.args) }}</pre>
+                <div class="ai-pending-actions" v-if="item.status === 'pending'">
+                  <button type="button" @click="confirmPending(item, message)">{{ t('aiConfirm') }}</button>
+                  <button type="button" class="ghost" @click="cancelPending(item)">{{ t('aiCancel') }}</button>
+                </div>
+                <div v-else class="ai-pending-done">{{ item.doneText }}</div>
+              </div>
+            </div>
           </div>
           <div class="ai-msg ai" v-if="busy">
             <div class="ai-bubble ai-bubble--muted">{{ t('aiThinking') }}</div>
           </div>
+        </div>
+        <div class="ai-skills" v-if="skills.length">
+          <button v-for="skill in skills" :key="skill.id" type="button" class="ai-skill"
+                  :disabled="busy" :title="skill.description" @click="runSkill(skill)">
+            {{ skill.name }}
+          </button>
         </div>
       </div>
 
@@ -160,6 +184,7 @@
         </section>
       </Transition>
     </Teleport>
+    <AgentConsole v-model="consoleOpen"/>
   </div>
 </template>
 
@@ -167,12 +192,12 @@
 import {computed, nextTick, onMounted, onUnmounted, ref, watch} from 'vue'
 import {useI18n} from 'vue-i18n'
 import {Icon} from '@iconify/vue'
-import {ElMessage} from 'element-plus'
+import {ElMessage, ElMessageBox} from 'element-plus'
 import CreamBun from './cream-bun.vue'
+import AgentConsole from './agent-console.vue'
 import {useIdleMotion} from './use-idle-motion.js'
-import {aiCommand, aiPolish, aiReply, aiSummary} from '@/request/ai.js'
+import {aiAgentCancel, aiAgentConfirm, aiAgentRun, aiPolish, aiReply, aiSkills, aiSkillRun, aiSummary} from '@/request/ai.js'
 import {useEmailStore} from '@/store/email.js'
-import {useAccountStore} from '@/store/account.js'
 import {useSettingStore} from '@/store/setting.js'
 import {cvtR2Url} from '@/utils/convert.js'
 import {formatDetailDate} from '@/utils/day.js'
@@ -192,6 +217,8 @@ const emit = defineEmits(['fill'])
 
 const {t} = useI18n()
 const open = ref(false)
+const consoleOpen = ref(false)
+const skills = ref([])
 const emailStore = useEmailStore()
 const activeEmailId = ref(props.emailId)
 const activeEmailSubject = ref(props.emailSubject)
@@ -914,22 +941,91 @@ async function sendMessage(text) {
   scrollToBottom()
 
   try {
-    const res = await aiCommand(text, useAccountStore().currentAccountId, history, activeEmailId.value)
-    messages.value.push({role: 'ai', text: res?.reply || '', actions: res?.actions || []})
-    const draftAction = (res?.actions || []).find(action => action.ok && action.type === 'draft' && action.text)
-    if (draftAction && composeMode.value) {
-      applyDraft(draftAction.text, draftAction.subject)
-    }
-    // 删除/已读等动作已落库，刷新背后的邮件列表，避免界面和数据不一致
-    if (res?.actions?.some(action => action.ok)) {
-      useEmailStore().emailScroll?.refreshList()
-    }
+    // 把当前查看的邮件作为上下文带给 agent，便于"回复这封/总结这封"
+    const instruction = activeEmailId.value ? `${text}\n\n[当前邮件ID: ${activeEmailId.value}]` : text
+    const res = await aiAgentRun(instruction, history)
+    pushAgentResult(res)
   } catch (e) {
     // axios 拦截器已弹错误提示，这里只把原因留在对话里
     messages.value.push({role: 'ai', text: e?.message || t('aiFailed')})
   } finally {
     busy.value = false
     scrollToBottom()
+  }
+}
+
+// agent 返回：只读结果已经执行，外发/破坏性动作放在 pending 里等用户确认
+function pushAgentResult(res) {
+  messages.value.push({
+    role: 'ai',
+    text: res?.reply || '',
+    pending: (res?.pending || []).map(item => ({...item, status: 'pending'})),
+    runId: res?.runId || '',
+    runToken: res?.runToken || ''
+  })
+  scrollToBottom()
+}
+
+async function runSkill(skill) {
+  if (busy.value || !skill) return
+  const params = {}
+  try {
+    for (const param of skill.params || []) {
+      if (!param.required) continue
+      const {value} = await ElMessageBox.prompt(skill.name, param.label || param.name, {
+        inputPlaceholder: param.label || param.name
+      })
+      params[param.name] = String(value || '').trim()
+    }
+  } catch (e) {
+    return
+  }
+  messages.value.push({role: 'user', text: `${skill.name}${params.contact ? ': ' + params.contact : ''}`})
+  busy.value = true
+  scrollToBottom()
+  try {
+    const res = await aiSkillRun(skill.id, params)
+    pushAgentResult(res)
+  } catch (e) {
+    messages.value.push({role: 'ai', text: e?.message || t('aiFailed')})
+  } finally {
+    busy.value = false
+    scrollToBottom()
+  }
+}
+
+function prettyArgs(args) {
+  try {
+    return JSON.stringify(args || {}, null, 2)
+  } catch (e) {
+    return String(args || '')
+  }
+}
+
+async function confirmPending(item, message) {
+  if (!item || item.status !== 'pending') return
+  item.status = 'working'
+  try {
+    await aiAgentConfirm(item.actionId, message.runId, message.runToken)
+    item.status = 'done'
+    item.doneText = t('aiActionDone')
+    useEmailStore().emailScroll?.refreshList()
+  } catch (e) {
+    // 执行失败后端已把状态置为 failed，这里不再保留可重复点击的"确认"
+    item.status = 'done'
+    item.doneText = e?.message || t('aiFailed')
+    ElMessage.error(e?.message || t('aiFailed'))
+  }
+}
+
+async function cancelPending(item) {
+  if (!item || item.status !== 'pending') return
+  try {
+    await aiAgentCancel(item.actionId)
+    item.status = 'done'
+    item.doneText = t('aiActionCancelled')
+  } catch (e) {
+    ElMessage.error(e?.message || t('aiFailed'))
   }
 }
 
@@ -969,6 +1065,12 @@ watch(open, value => {
     // 打开面板即停止冒泡，避免提示和对话抢注意力
     stopBubbles()
     menuOpen.value = false
+    // 技能列表随登录态加载，首次挂载失败时在打开面板时重试
+    if (!skills.value.length) {
+      aiSkills().then(list => {
+        skills.value = Array.isArray(list) ? list : []
+      }).catch(() => {})
+    }
     // 每次打开都回到默认居中位置，避免上次拖到边缘后这次找不到面板
     panelOffset.value = {x: 0, y: 0}
     scrollToBottom()
@@ -982,6 +1084,9 @@ watch(open, value => {
 
 onMounted(() => {
   window.addEventListener('keydown', onKeydown)
+  aiSkills().then(list => {
+    skills.value = Array.isArray(list) ? list : []
+  }).catch(() => {})
   window.addEventListener('otsmail:ai-compose', onComposeAi)
   window.addEventListener('resize', onWindowResize)
   document.addEventListener('pointerdown', onDocumentPointerDown)
@@ -1525,5 +1630,88 @@ onUnmounted(() => {
 }
 @media (max-width: 600px) {
   .ai-panel { top:0; right:0; bottom:0; left:0; width:calc(100vw - 12px); height:calc(100vh - 24px); max-height:calc(100vh - 24px); border-radius:20px; }
+}
+
+.ai-skills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 8px 12px 0;
+}
+
+.ai-skill {
+  border: 1px solid var(--line, #e5e5e5);
+  background: var(--card, #fff);
+  color: inherit;
+  border-radius: 999px;
+  padding: 5px 10px;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.ai-skill:disabled {
+  opacity: .5;
+  cursor: not-allowed;
+}
+
+.ai-pending {
+  display: grid;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.ai-pending-item {
+  border: 1px solid var(--line, #e5e5e5);
+  border-radius: 10px;
+  padding: 8px 10px;
+  background: var(--card, #fff);
+  font-size: 12px;
+}
+
+.ai-pending-title {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+
+.ai-pending-note {
+  color: #b26a00;
+}
+
+.ai-pending-args {
+  margin: 6px 0;
+  max-height: 140px;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-all;
+  font-size: 11px;
+  background: rgba(0, 0, 0, .04);
+  border-radius: 6px;
+  padding: 6px;
+}
+
+.ai-pending-actions {
+  display: flex;
+  gap: 8px;
+}
+
+.ai-pending-actions button {
+  border: 1px solid var(--line, #e5e5e5);
+  border-radius: 8px;
+  padding: 4px 10px;
+  background: var(--blue, #007aff);
+  color: #fff;
+  cursor: pointer;
+  font-size: 12px;
+}
+
+.ai-pending-actions button.ghost {
+  background: transparent;
+  color: inherit;
+}
+
+.ai-pending-done {
+  color: #2e9d5b;
 }
 </style>

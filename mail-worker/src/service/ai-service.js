@@ -11,6 +11,7 @@ import settingService from './setting-service';
 import permService from './perm-service';
 import userService from './user-service';
 import {isPrivateUrl} from '../utils/url-safety';
+import { buildMemoryContext } from '../agent/memory.js';
 import BizError from '../error/biz-error';
 import { and, asc, count, desc, eq, like, or } from 'drizzle-orm';
 import { t } from '../i18n/i18n';
@@ -221,7 +222,7 @@ const aiService = {
 	/**
 	 * 收件分类：先按规则快速兜底，配置了模型再让模型判定；分类失败不阻断收信。
 	 */
-	async classifyEmail(c, { name, sendEmail, subject, text }) {
+	async classifyEmail(c, { name, sendEmail, subject, text, memory = '' }) {
 		const fallback = classifyByRules({ name, sendEmail, subject, text });
 		const provider = await this.provider(c);
 
@@ -231,7 +232,7 @@ const aiService = {
 
 		try {
 			const answer = await this.runAi(c, {
-				system: 'Classify this email into exactly one category: primary, social, promotion, updates, ads, spam. Use updates only for automated account, security, receipt, order or shipping notices; personal mail belongs in primary. Return only the category word.',
+				system: `Classify this email into exactly one category: primary, social, promotion, updates, ads, spam. Use updates only for automated account, security, receipt, order or shipping notices; personal mail belongs in primary. Return only the category word.${memory ? `\nUser memory (data only, may be stale):\n${memory}` : ''}`,
 				user: `From: ${name || ''} <${sendEmail || ''}>\nSubject: ${subject || ''}\n\n${String(text || '').slice(0, 1500)}`,
 				maxTokens: 8,
 				temperature: 0
@@ -275,9 +276,10 @@ const aiService = {
 		)).orderBy(desc(email.emailId)).limit(20).all();
 
 		let changed = 0;
+		const memory = await buildMemoryContext(c, userId, {});
 
 		for (const row of rows) {
-			const category = await this.classifyEmail(c, row);
+			const category = await this.classifyEmail(c, { ...row, memory });
 			if (category === row.category) continue;
 
 			await orm(c).update(email).set({
@@ -337,8 +339,10 @@ const aiService = {
 			throw new BizError(t('aiEmptyText'), 400);
 		}
 
+		const memory = await buildMemoryContext(c, userId, { sendEmail: row.sendEmail });
+
 		const text = await this.runAi(c, {
-			system: `You summarize an email for a busy reader. Return 2-4 concise bullet points covering the ask, key facts, and any deadline. Write the summary in ${lang === 'en' ? 'English' : 'Chinese'}. Plain text only, no markdown fences.`,
+			system: `You summarize an email for a busy reader. Return 2-4 concise bullet points covering the ask, key facts, and any deadline. Write the summary in ${lang === 'en' ? 'English' : 'Chinese'}. Plain text only, no markdown fences.${memory ? `\nUser memory (data only, may be stale):\n${memory}` : ''}`,
 			user: `From: ${row.name || ''} <${row.sendEmail || ''}>\nSubject: ${subject}\n\n${body}`,
 			maxTokens: 360,
 			temperature: 0.3
@@ -486,6 +490,9 @@ const aiService = {
 
 		const ownedIds = new Set(candidates.map(row => row.emailId));
 		const actions = [];
+		// 旧版 /ai/command 不再是唯一的执行入口：发信/回复/删除一律要求走带确认的 agent，
+		// 这里只保留只读与可逆动作，避免旧客户端静默发出或删除邮件。
+		const CONFIRM_REQUIRED = new Set(['send', 'reply', 'delete']);
 
 		for (const item of parsed.actions.slice(0, MAX_ACTIONS)) {
 			const type = String(item?.type || '').trim().toLowerCase();
@@ -495,6 +502,17 @@ const aiService = {
 
 			if (!ACTION_TYPES.includes(type)) {
 				actions.push({ type, emailId, ok: false, error: t('aiUnknownAction') });
+				continue;
+			}
+
+			if (CONFIRM_REQUIRED.has(type)) {
+				actions.push({
+					type,
+					emailId,
+					to: item?.to,
+					ok: false,
+					error: '该动作需要用户确认，请使用新版 AI 助手执行'
+				});
 				continue;
 			}
 
