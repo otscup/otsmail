@@ -62,10 +62,16 @@ function declaredWidth(el) {
 function normalizeLayoutCentering(el) {
 	const wide = declaredWidth(el) >= FIXED_WIDTH_MIN;
 
+	// 服务端不知道视口宽度：宽版面在桌面必须贴左（否则整块右移），但窄屏需要夹到容器宽度。
+	// 这里只打标记，具体样式交给分享页 CSS 的媒体查询处理。
+	if (wide) el.setAttribute('data-ots-wide', '1');
+
 	// 宽度自适应的居中包装（margin:0 auto）同样会把整块正文推到右边
 	if (wide) {
 		const style = el.getAttribute('style');
 		if (style && /\bauto\b/i.test(style)) {
+			// 记下原始居中意图：桌面仍去掉，窄屏由分享页 CSS 恢复
+			el.setAttribute('data-ots-center', '1');
 			el.setAttribute('style', style.replace(/(?:^|;)\s*margin(?:-(?:left|right))?\s*:[^;]*\bauto\b[^;]*/gi, ''));
 		}
 	}
@@ -77,8 +83,12 @@ function normalizeLayoutCentering(el) {
 		// 承载宽版面的单元格：align="center" 只是把整版居中，去掉后版面贴左
 		const hasWideTable = Array.from(el.children || [])
 			.some(child => child.tagName === 'TABLE' && declaredWidth(child) >= FIXED_WIDTH_MIN);
-		if (hasWideTable) el.removeAttribute('align');
+		if (hasWideTable) {
+			el.setAttribute('data-ots-center', '1');
+			el.removeAttribute('align');
+		}
 	} else if (el.tagName === 'TABLE' && wide) {
+		el.setAttribute('data-ots-center', '1');
 		el.removeAttribute('align');
 	}
 }

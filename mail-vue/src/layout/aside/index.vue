@@ -76,6 +76,11 @@
           <Icon icon="hugeicons:contact-01" width="20" height="20" />
           <span class="menu-name" style="margin-left: 21px">{{ $t('contacts') }}</span>
         </el-menu-item>
+        <el-menu-item @click="router.push({name: 'files'})" index="files"
+                      :class="route.meta.name === 'files' ? 'choose-item' : ''">
+          <Icon icon="mdi:folder-multiple-outline" width="20" height="20" />
+          <span class="menu-name" style="margin-left: 21px">{{ $t('fileCabinet') }}</span>
+        </el-menu-item>
         <el-menu-item @click="router.push({name: 'star'})" index="star"
                       :class="route.meta.name === 'star' ? 'choose-item' : ''">
           <Icon icon="solar:star-line-duotone" width="20" height="20" />

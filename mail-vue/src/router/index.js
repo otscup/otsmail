@@ -71,6 +71,16 @@ const routes = [
                 }
             },
             {
+                path: '/files',
+                name: 'files',
+                component: () => import('@/views/files/index.vue'),
+                meta: {
+                    title: 'fileCabinet',
+                    name: 'files',
+                    menu: true
+                }
+            },
+            {
                 path: '/settings',
                 name: 'setting',
                 component: () => import('@/views/setting/index.vue'),
