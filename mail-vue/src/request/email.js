@@ -11,6 +11,16 @@ export function emailRetry(emailId) {
     return http.post('/email/retry', {emailId})
 }
 
+// 会话列表：按 References / In-Reply-To / Message-ID 聚合，原 /email/list 保持兼容
+export function emailThreads(params) {
+    return http.get('/email/threads', {params})
+}
+
+// 会话详情：该会话下按时间正序的邮件摘要，正文仍走 /email/detail
+export function emailThread(threadKey) {
+    return http.get('/email/thread', {params: {threadKey}})
+}
+
 export function emailDelete(emailIds) {
     return http.delete('/email/delete?emailIds=' + emailIds)
 }

@@ -23,6 +23,8 @@ export const email = sqliteTable('email', {
 	inReplyTo: text('in_reply_to').default(''),
 	relation: text('relation').default(''),
 	messageId: text('message_id').default(''),
+	// 会话键：References 根 / In-Reply-To / 自身 Message-ID / 主题+参与人+时间桶
+	threadKey: text('thread_key').default('').notNull(),
 	type: integer('type').default(0).notNull(),
 	status: integer('status').default(0).notNull(),
 	resendEmailId: text('resend_email_id'),

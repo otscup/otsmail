@@ -12,6 +12,8 @@
                :email-unread="emailUnread"
                :show-unread="true"
                :show-categories="!mailbox"
+               :enable-threading="!mailbox"
+               :get-thread-list="getThreadList"
                actionLeft="4px"
                @jump="jumpContent"
                @category-change="closeContent"
@@ -61,11 +63,12 @@ import {useEmailStore} from "@/store/email.js";
 import {useSettingStore} from "@/store/setting.js";
 import {useUiStore} from "@/store/ui.js";
 import emailScroll from "@/components/email-scroll/index.vue"
-import {emailList, emailDelete, emailLatest, emailRead, emailUnread} from "@/request/email.js";
+import {emailList, emailDelete, emailLatest, emailRead, emailUnread, emailThreads, emailDetail} from "@/request/email.js";
 import {starAdd, starCancel} from "@/request/star.js";
 import {defineOptions, h, onMounted, onUnmounted, reactive, ref, watch} from "vue";
 import {sleep} from "@/utils/time-utils.js";
 import {notifyNewEmail} from "@/utils/notify.js";
+import {isEmailEventsLive} from "@/utils/email-events.js";
 import router from "@/router/index.js";
 import {Icon} from "@iconify/vue";
 import MailContent from "@/views/content/index.vue";
@@ -89,9 +92,27 @@ onMounted(() => {
   emailStore.emailScroll = scroll;
   window.addEventListener('keydown', handleShortcut);
   latest()
+  openEmailFromQuery()
+})
+
+// 文件柜「查看原邮件」：按 emailId 打开详情，不依赖当前列表是否已加载该邮件
+async function openEmailFromQuery() {
+  const id = Number(route.query.emailId)
+  if (!id) return
+  try {
+    const detail = await emailDetail(id)
+    if (detail?.emailId) jumpContent(detail)
+  } catch (e) {
+    console.error(e)
+  }
+}
+
+watch(() => route.query.emailId, () => {
+  openEmailFromQuery()
 })
 
 onUnmounted(() => {
+  latestDisposed = true;
   window.removeEventListener('keydown', handleShortcut);
 })
 
@@ -153,12 +174,17 @@ function closeContent() {
 }
 
 const existIds = new Set();
+// 组件卸载后必须停止轮询：否则每次进出邮件页都会残留一个 while(true)，
+// 多个实例并发请求 /email/latest，既是请求放大也是内存泄漏。
+let latestDisposed = false;
 
 async function latest() {
-  while (true) {
+  while (!latestDisposed) {
 
     let autoRefresh = settingStore.settings.autoRefresh;
     await sleep(autoRefresh > 1 ? autoRefresh * 1000 : 3000);
+
+    if (latestDisposed) break;
 
     // 搜索中不追加最新邮件：新到的邮件不一定符合搜索条件
     if (route.name !== 'email' || emailStore.hasSearch || scroll.value.activeCategory !== 'primary') {
@@ -167,7 +193,8 @@ async function latest() {
 
     const latestId = scroll.value.latestEmail?.emailId
 
-    if (!scroll.value.firstLoad && autoRefresh > 1) {
+    // 实时通道（WS/SSE）在线时不再轮询：新邮件由 otsmail:email 事件触发列表刷新
+    if (!scroll.value.firstLoad && autoRefresh > 1 && !isEmailEventsLive()) {
       try {
         const accountId = accountStore.currentAccountId
         const allReceive = scroll.value.latestEmail?.allReceive
@@ -182,6 +209,11 @@ async function latest() {
         //确保请求回来后，账号没有切换，时间排序没有改变，全部邮件类型没变
         if (accountId === accountStore.currentAccountId && params.timeSort === curTimeSort && allReceive === accountStore.currentAccount.allReceive) {
           if (list.length > 0) {
+            // 会话视图按会话聚合，不能把单封邮件直接插进列表，改为整体刷新
+            if (scroll.value.threadMode) {
+              scroll.value.refreshList()
+              continue
+            }
 
             for (let email of list) {
 
@@ -227,6 +259,27 @@ function getEmailList(emailId, size, category, page) {
     data.latestEmail.reqAccountId = accountId;
     data.latestEmail.allReceive = allReceive;
     return data;
+  })
+}
+
+// 会话列表：数据源是服务端 thread_summary，只支持收件箱口径；
+// 参数顺序与 getEmailList 保持一致（emailId 占位、size、category、page）
+function getThreadList(emailId, size, category, page) {
+  const search = emailStore.searchParams || {}
+  return emailThreads({
+    page,
+    size,
+    category,
+    timeSort: params.timeSort,
+    text: search.text || undefined,
+    searchType: search.searchType || undefined,
+    startDate: search.startDate || undefined,
+    endDate: search.endDate || undefined
+  }).then(data => {
+    data.latestEmail = {
+      emailId: data.list?.[0]?.emailId || 0
+    }
+    return data
   })
 }
 

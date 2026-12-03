@@ -1,6 +1,7 @@
 import app from '../hono/hono';
 import { streamSSE } from 'hono/streaming';
 import emailService from '../service/email-service';
+import * as threadService from '../service/thread-service';
 import result from '../model/result';
 import userContext from '../security/user-context';
 import attService from '../service/att-service';
@@ -10,6 +11,21 @@ async function getCounts(c, userId, accountId, allReceive) {
 }
 app.get('/email/list', async (c) => {
 	const data = await emailService.list(c, c.req.query(), userContext.getUserId(c));
+	return c.json(result.ok(data));
+});
+
+// 会话列表：只读 thread_summary；历史会话由 cron 在后台分批回填，不占请求路径
+app.get('/email/threads', async (c) => {
+	const userId = userContext.getUserId(c);
+	const params = { ...c.req.query(), userId };
+	const data = await threadService.listThreads(c, params);
+	return c.json(result.ok(data));
+});
+
+// 会话详情：返回该会话下按时间正序的邮件摘要，正文继续走 /email/detail
+app.get('/email/thread', async (c) => {
+	const params = { ...c.req.query(), userId: userContext.getUserId(c) };
+	const data = await threadService.threadDetail(c, params);
 	return c.json(result.ok(data));
 });
 
