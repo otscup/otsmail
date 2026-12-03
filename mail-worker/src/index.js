@@ -9,6 +9,8 @@ import webAssetService from './service/web-asset-service';
 import oauthService from "./service/oauth-service";
 import analysisService from './service/analysis-service';
 import telegramService from './service/telegram-service';
+import * as threadService from './service/thread-service';
+import agentScheduler from './agent/scheduler.js';
 export { EmailHub } from './durable/email-hub';
 export default {
 	 async fetch(req, env, ctx) {
@@ -33,6 +35,11 @@ export default {
 
 		// MCP OAuth 元数据发现（RFC 8414 / 9728），必须挂在站点根上
 		if (url.pathname.startsWith('/.well-known/')) {
+			return app.fetch(req, env, ctx);
+		}
+
+		// 分享页与取件页由 Worker 服务端渲染，不能落到 SPA 首页（会先要求登录）
+		if (url.pathname.startsWith('/s/') || url.pathname === '/pick') {
 			return app.fetch(req, env, ctx);
 		}
 
@@ -78,23 +85,40 @@ export default {
 		const now = new Date(c.scheduledTime || Date.now());
 		const minute = now.getUTCMinutes();
 
+		// 每个任务单独隔离：任何一项失败（D1 抖动、第三方接口超时）都不能连累
+		// 后续的定时发信、会话回填与日任务；顺序保持与原实现一致。
+		const tasks = [];
+
 		// cron 可能被配成每分钟触发；缓存刷新只在整点/半点，日任务只在 UTC 16:00
 		if (minute === 0 || minute === 30) {
-			await analysisService.refreshEchartsCache({ env });
+			tasks.push(['analysis cache', () => analysisService.refreshEchartsCache({ env })]);
 		}
 		// 每天 UTC 00:00（北京时间 08:00）推送 Telegram 日报
 		if (now.getUTCHours() === 0 && minute === 0) {
-			await telegramService.sendDailyDigest({ env, scheduledTime: c.scheduledTime });
+			tasks.push(['telegram digest', () => telegramService.sendDailyDigest({ env, scheduledTime: c.scheduledTime })]);
 		}
-		await emailService.sendScheduled({ env });
-		if (now.getUTCHours() !== 16 || minute > 5) {
-			return;
+		tasks.push(['scheduled send', () => emailService.sendScheduled({ env })]);
+		// 历史会话回填：cron 驱动 + D1 租约抢占，不再占用列表请求
+		tasks.push(['thread backfill', () => threadService.warmupAll({ env })]);
+		// 定时 agent：每 5 分钟检查一次到点任务
+		tasks.push(['agent due schedules', () => agentScheduler.runDueSchedules(env, c.scheduledTime)]);
+		tasks.push(['agent queued runs', () => agentScheduler.runQueuedRuns(env)]);
+
+		// 日任务只在 UTC 16:00 的首个 tick 执行
+		if (now.getUTCHours() === 16 && minute <= 5) {
+			tasks.push(['clear verify records', () => verifyRecordService.clearRecord({ env })]);
+			tasks.push(['reset day send count', () => userService.resetDaySendCount({ env })]);
+			tasks.push(['complete receive all', () => emailService.completeReceiveAll({ env })]);
+			tasks.push(['auto clean', () => emailService.autoClean({ env })]);
+			tasks.push(['clear unbound oauth', () => oauthService.clearNoBindOathUser({ env })]);
 		}
 
-		await verifyRecordService.clearRecord({ env })
-		await userService.resetDaySendCount({ env })
-		await emailService.completeReceiveAll({ env })
-		await emailService.autoClean({ env })
-		await oauthService.clearNoBindOathUser({ env })
+		for (const [name, run] of tasks) {
+			try {
+				await run();
+			} catch (e) {
+				console.error(`scheduled task failed: ${name}`, e);
+			}
+		}
 	},
 };

@@ -1,6 +1,7 @@
 import settingService from '../service/setting-service';
 import emailUtils from '../utils/email-utils';
 import {emailConst} from "../const/entity-const";
+import {backfillThreadKeys, backfillThreadSummaries} from '../service/thread-service';
 
 /**
  * 幂等加列：先查 PRAGMA table_info 判断列是否存在，只对缺失的列执行 ALTER。
@@ -89,6 +90,11 @@ const dbInit = {
 		await this.otsmail_38DB(c);
 		await this.otsmail_39DB(c);
 		await this.otsmail_40DB(c);
+		await this.otsmail_41DB(c);
+		await this.otsmail_42DB(c);
+		await this.otsmail_43DB(c);
+		await this.otsmail_44DB(c);
+		await this.otsmail_45DB(c);
 		await this.otsmail_9DB(c);
 		await settingService.refresh(c);
 		await c.env.kv.put('init_done', '1');
@@ -115,6 +121,11 @@ const dbInit = {
 		addedColumns.twoFactorPendingSecret = await this.otsmail_38DB(c);
 		addedColumns.sendProvider = await this.otsmail_39DB(c);
 		addedColumns.roleSendDomain = await this.otsmail_40DB(c);
+		addedColumns.threadKey = await this.otsmail_41DB(c);
+		await this.otsmail_42DB(c);
+		await this.otsmail_43DB(c);
+		addedColumns.agent = await this.otsmail_44DB(c);
+		await this.otsmail_45DB(c);
 		await settingService.refresh(c);
 
 		return c.json({ ok: true, addedColumns });
@@ -1557,6 +1568,264 @@ async otsmail_5DB(c) {
 	async otsmail_34DB(c) {
 		return await ensureColumns(c, 'passkey', [
 			{ name: 'last_used_at', ddl: `last_used_at TEXT` }
+		]);
+	},
+
+	// otsmail 迁移：会话聚合字段、汇总表与索引
+	// - idx_email_thread 供会话详情按 thread_key 取有序邮件（窄索引查询）
+	// - thread_summary 是会话列表唯一数据源，按 (user_id, latest_time) 索引取一页
+	// - 上一版为「读取时聚合」准备的覆盖索引不再需要，直接删掉，减少每封收信的索引写入
+	// 历史数据分批回填：先补 thread_key，再按会话建汇总；没回填到的会话不显示，
+	// 但邮件在「按邮件」视图仍然可见
+	async otsmail_41DB(c) {
+		const added = await ensureColumns(c, 'email', [
+			{ name: 'thread_key', ddl: `thread_key TEXT NOT NULL DEFAULT ''` }
+		]);
+		await c.env.db.prepare(`CREATE INDEX IF NOT EXISTS idx_email_thread ON email(user_id, thread_key, email_id);`).run();
+		await c.env.db.prepare(`DROP INDEX IF EXISTS idx_email_thread_page;`).run();
+		await c.env.db.prepare(`
+			CREATE TABLE IF NOT EXISTS thread_summary (
+				user_id INTEGER NOT NULL,
+				thread_key TEXT NOT NULL,
+				email_count INTEGER NOT NULL DEFAULT 0,
+				unread_count INTEGER NOT NULL DEFAULT 0,
+				latest_email_id INTEGER NOT NULL DEFAULT 0,
+				latest_time DATETIME,
+				subject TEXT DEFAULT '',
+				name TEXT DEFAULT '',
+				send_email TEXT DEFAULT '',
+				category TEXT DEFAULT 'primary',
+				status INTEGER DEFAULT 0,
+				type INTEGER DEFAULT 0,
+				PRIMARY KEY (user_id, thread_key)
+			);
+		`).run();
+		await c.env.db.prepare(`
+			CREATE INDEX IF NOT EXISTS idx_thread_summary_latest
+			ON thread_summary(user_id, latest_time DESC, latest_email_id DESC);
+		`).run();
+
+		const result = { added, threadKeys: 0, threads: 0 };
+		try {
+			// 分批：一次迁移最多补 5000 个 thread_key、1000 个会话；
+			// 剩余部分由 /email/threads 的后台 warmup 继续补
+			result.threadKeys = await backfillThreadKeys(c, null, 5000);
+			result.threads = await backfillThreadSummaries(c, null, 1000);
+		} catch (e) {
+			console.warn(`会话历史回填中断：${e.message}`);
+		}
+		return result;
+	},
+
+	// otsmail 迁移：网页端分享与文件柜
+	// - share：整封邮件 / 单个附件 / 文件柜文件的分享记录，token 为链接凭证，code 为取件码
+	// - user_file：文件柜里单独上传的文件，邮件附件仍复用 attachments 表
+	// - 附件柜按 user_id + type 取附件，补一条窄索引避免全表扫描
+	async otsmail_42DB(c) {
+		await c.env.db.prepare(`
+			CREATE TABLE IF NOT EXISTS share (
+				share_id INTEGER PRIMARY KEY AUTOINCREMENT,
+				user_id INTEGER NOT NULL,
+				token TEXT NOT NULL,
+				kind INTEGER NOT NULL DEFAULT 0,
+				email_id INTEGER NOT NULL DEFAULT 0,
+				att_id INTEGER NOT NULL DEFAULT 0,
+				file_id INTEGER NOT NULL DEFAULT 0,
+				title TEXT NOT NULL DEFAULT '',
+				code TEXT NOT NULL DEFAULT '',
+				password_hash TEXT NOT NULL DEFAULT '',
+				password_salt TEXT NOT NULL DEFAULT '',
+				expire_time DATETIME,
+				allow_download INTEGER NOT NULL DEFAULT 1,
+				view_count INTEGER NOT NULL DEFAULT 0,
+				download_count INTEGER NOT NULL DEFAULT 0,
+				status INTEGER NOT NULL DEFAULT 1,
+				create_time DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL
+			);
+		`).run();
+		await c.env.db.prepare(`CREATE UNIQUE INDEX IF NOT EXISTS idx_share_token ON share(token);`).run();
+		await c.env.db.prepare(`CREATE INDEX IF NOT EXISTS idx_share_user ON share(user_id, share_id);`).run();
+		// 空取件码不参与唯一约束；生成时仍会先查重，避免撞码
+		await c.env.db.prepare(`CREATE UNIQUE INDEX IF NOT EXISTS idx_share_code ON share(code) WHERE code <> '';`).run();
+		await c.env.db.prepare(`
+			CREATE TABLE IF NOT EXISTS user_file (
+				file_id INTEGER PRIMARY KEY AUTOINCREMENT,
+				user_id INTEGER NOT NULL,
+				key TEXT NOT NULL,
+				filename TEXT NOT NULL,
+				mime_type TEXT NOT NULL DEFAULT 'application/octet-stream',
+				size INTEGER NOT NULL DEFAULT 0,
+				source TEXT NOT NULL DEFAULT 'upload',
+				is_del INTEGER NOT NULL DEFAULT 0,
+				create_time DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL
+			);
+		`).run();
+		await c.env.db.prepare(`CREATE INDEX IF NOT EXISTS idx_user_file_user ON user_file(user_id, file_id);`).run();
+		await c.env.db.prepare(`CREATE INDEX IF NOT EXISTS idx_attachments_user_type ON attachments(user_id, type, att_id);`).run();
+	},
+
+	// otsmail 迁移：分享次数限制与文件柜移除标记
+	async otsmail_43DB(c) {
+		await ensureColumns(c, 'share', [
+			{ name: 'view_limit', ddl: `view_limit INTEGER NOT NULL DEFAULT 0` },
+			{ name: 'download_limit', ddl: `download_limit INTEGER NOT NULL DEFAULT 0` }
+		]);
+		await c.env.db.prepare(`
+			CREATE TABLE IF NOT EXISTS file_hidden (
+				user_id INTEGER NOT NULL,
+				att_id INTEGER NOT NULL,
+				create_time DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL,
+				PRIMARY KEY (user_id, att_id)
+			);
+		`).run();
+		// 文件柜统计按附件/文件维度聚合分享次数，补两条窄索引
+		await c.env.db.prepare(`CREATE INDEX IF NOT EXISTS idx_share_att_stats ON share(user_id, kind, att_id);`).run();
+		await c.env.db.prepare(`CREATE INDEX IF NOT EXISTS idx_share_file_stats ON share(user_id, kind, file_id);`).run();
+	},
+
+	// otsmail 迁移：AI Agent（信任边界 / 待确认动作 / 技能 / 定时 / 记忆 / 出站 MCP）
+	// 与 migrations/2026-12-02-01-agent.sql 同一份 DDL；只建表，不写业务数据。
+	async otsmail_44DB(c) {
+		await c.env.db.batch([
+			c.env.db.prepare(`CREATE TABLE IF NOT EXISTS agent_config (
+				user_id INTEGER PRIMARY KEY,
+				enabled INTEGER NOT NULL DEFAULT 0,
+				inbound_address TEXT NOT NULL DEFAULT '',
+				update_time DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL
+			)`),
+			c.env.db.prepare(`CREATE UNIQUE INDEX IF NOT EXISTS idx_agent_config_inbound ON agent_config(inbound_address) WHERE inbound_address <> ''`),
+			c.env.db.prepare(`CREATE TABLE IF NOT EXISTS agent_trusted_sender (
+				user_id INTEGER NOT NULL,
+				email TEXT NOT NULL,
+				note TEXT NOT NULL DEFAULT '',
+				create_time DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL,
+				PRIMARY KEY (user_id, email)
+			)`),
+			c.env.db.prepare(`CREATE TABLE IF NOT EXISTS agent_run (
+				run_id TEXT PRIMARY KEY,
+				user_id INTEGER NOT NULL,
+				source TEXT NOT NULL,
+				status TEXT NOT NULL DEFAULT 'running',
+				instruction TEXT NOT NULL DEFAULT '',
+				tainted INTEGER NOT NULL DEFAULT 0,
+				error TEXT NOT NULL DEFAULT '',
+				create_time DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL,
+				finish_time DATETIME
+			)`),
+			c.env.db.prepare(`CREATE INDEX IF NOT EXISTS idx_agent_run_user ON agent_run(user_id, create_time DESC)`),
+			c.env.db.prepare(`CREATE TABLE IF NOT EXISTS agent_pending_action (
+				action_id INTEGER PRIMARY KEY AUTOINCREMENT,
+				user_id INTEGER NOT NULL,
+				run_id TEXT NOT NULL DEFAULT '',
+				tool_name TEXT NOT NULL,
+				args_json TEXT NOT NULL DEFAULT '{}',
+				args_hash TEXT NOT NULL DEFAULT '',
+				risk TEXT NOT NULL DEFAULT 'write',
+				status TEXT NOT NULL DEFAULT 'pending',
+				note TEXT NOT NULL DEFAULT '',
+				result_json TEXT NOT NULL DEFAULT '',
+				create_time DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL,
+				decided_time DATETIME
+			)`),
+			c.env.db.prepare(`CREATE INDEX IF NOT EXISTS idx_agent_pending_user ON agent_pending_action(user_id, status, action_id DESC)`),
+			c.env.db.prepare(`CREATE TABLE IF NOT EXISTS agent_audit (
+				audit_id INTEGER PRIMARY KEY AUTOINCREMENT,
+				user_id INTEGER NOT NULL DEFAULT 0,
+				source TEXT NOT NULL DEFAULT '',
+				action TEXT NOT NULL DEFAULT '',
+				decision TEXT NOT NULL DEFAULT '',
+				reason TEXT NOT NULL DEFAULT '',
+				detail TEXT NOT NULL DEFAULT '',
+				create_time DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL
+			)`),
+			c.env.db.prepare(`CREATE INDEX IF NOT EXISTS idx_agent_audit_user ON agent_audit(user_id, audit_id DESC)`),
+			c.env.db.prepare(`CREATE TABLE IF NOT EXISTS agent_schedule (
+				schedule_id INTEGER PRIMARY KEY AUTOINCREMENT,
+				user_id INTEGER NOT NULL,
+				name TEXT NOT NULL DEFAULT '',
+				kind TEXT NOT NULL DEFAULT 'daily',
+				at_hour INTEGER NOT NULL DEFAULT 8,
+				day_of_week INTEGER NOT NULL DEFAULT 1,
+				instruction TEXT NOT NULL DEFAULT '',
+				deliver TEXT NOT NULL DEFAULT 'inbox',
+				enabled INTEGER NOT NULL DEFAULT 1,
+				last_run_at DATETIME,
+				next_run_at DATETIME,
+				create_time DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL
+			)`),
+			c.env.db.prepare(`CREATE INDEX IF NOT EXISTS idx_agent_schedule_due ON agent_schedule(enabled, next_run_at)`),
+			c.env.db.prepare(`CREATE TABLE IF NOT EXISTS agent_report (
+				report_id INTEGER PRIMARY KEY AUTOINCREMENT,
+				user_id INTEGER NOT NULL,
+				schedule_id INTEGER NOT NULL DEFAULT 0,
+				title TEXT NOT NULL DEFAULT '',
+				content TEXT NOT NULL DEFAULT '',
+				is_read INTEGER NOT NULL DEFAULT 0,
+				create_time DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL
+			)`),
+			c.env.db.prepare(`CREATE INDEX IF NOT EXISTS idx_agent_report_user ON agent_report(user_id, report_id DESC)`),
+			c.env.db.prepare(`CREATE TABLE IF NOT EXISTS agent_memory (
+				memory_id INTEGER PRIMARY KEY AUTOINCREMENT,
+				user_id INTEGER NOT NULL,
+				scope TEXT NOT NULL DEFAULT 'user',
+				mem_key TEXT NOT NULL DEFAULT '',
+				value TEXT NOT NULL DEFAULT '',
+				source TEXT NOT NULL DEFAULT 'manual',
+				create_time DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL,
+				update_time DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL
+			)`),
+			c.env.db.prepare(`CREATE UNIQUE INDEX IF NOT EXISTS idx_agent_memory_key ON agent_memory(user_id, scope, mem_key)`),
+			c.env.db.prepare(`CREATE TABLE IF NOT EXISTS agent_mcp_server (
+				server_id INTEGER PRIMARY KEY AUTOINCREMENT,
+				user_id INTEGER NOT NULL,
+				name TEXT NOT NULL DEFAULT '',
+				url TEXT NOT NULL DEFAULT '',
+				auth_header TEXT NOT NULL DEFAULT '',
+				auth_value TEXT NOT NULL DEFAULT '',
+				enabled INTEGER NOT NULL DEFAULT 1,
+				create_time DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL
+			)`),
+			c.env.db.prepare(`CREATE INDEX IF NOT EXISTS idx_agent_mcp_user ON agent_mcp_server(user_id, server_id)`)
+		]);
+		return [];
+	},
+
+	// otsmail 迁移：Google Drive 归档/备份
+	// - drive_account：每用户一条，refresh token 用 jwt_secret 派生密钥加密（crypto-box），不落明文
+	// - drive_backup：逐文件记录 0=待备份 1=已备份 2=失败，支持重试与容量统计
+	// 与 migrations/2026-12-02-02-drive-backup.sql 同一份 DDL；只建表，不写业务数据。
+	async otsmail_45DB(c) {
+		await c.env.db.batch([
+			c.env.db.prepare(`CREATE TABLE IF NOT EXISTS drive_account (
+				user_id INTEGER PRIMARY KEY,
+				email TEXT NOT NULL DEFAULT '',
+				refresh_token TEXT NOT NULL DEFAULT '',
+				scope TEXT NOT NULL DEFAULT '',
+				folder_id TEXT NOT NULL DEFAULT '',
+				status INTEGER NOT NULL DEFAULT 1,
+				last_error TEXT NOT NULL DEFAULT '',
+				create_time DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL,
+				update_time DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL
+			)`),
+			c.env.db.prepare(`CREATE TABLE IF NOT EXISTS drive_backup (
+				backup_id INTEGER PRIMARY KEY AUTOINCREMENT,
+				user_id INTEGER NOT NULL,
+				source TEXT NOT NULL DEFAULT 'email',
+				att_id INTEGER NOT NULL DEFAULT 0,
+				file_id INTEGER NOT NULL DEFAULT 0,
+				key TEXT NOT NULL DEFAULT '',
+				filename TEXT NOT NULL DEFAULT '',
+				size INTEGER NOT NULL DEFAULT 0,
+				drive_file_id TEXT NOT NULL DEFAULT '',
+				status INTEGER NOT NULL DEFAULT 0,
+				attempts INTEGER NOT NULL DEFAULT 0,
+				error TEXT NOT NULL DEFAULT '',
+				create_time DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL,
+				update_time DATETIME DEFAULT CURRENT_TIMESTAMP NOT NULL
+			)`),
+			c.env.db.prepare(`CREATE UNIQUE INDEX IF NOT EXISTS idx_drive_backup_email ON drive_backup(user_id, att_id) WHERE source = 'email' AND att_id > 0`),
+			c.env.db.prepare(`CREATE UNIQUE INDEX IF NOT EXISTS idx_drive_backup_file ON drive_backup(user_id, file_id) WHERE source = 'upload' AND file_id > 0`),
+			c.env.db.prepare(`CREATE INDEX IF NOT EXISTS idx_drive_backup_status ON drive_backup(user_id, status, backup_id)`)
 		]);
 	},
 
