@@ -295,6 +295,7 @@ import {
   oauthOidcLogin,
   oidcConfig
 } from "@/request/ouath.js";
+import {driveConnect} from "@/request/drive.js";
 import {setToken} from "@/utils/token-store.js";
 import {createPkce, takePkce} from "@/utils/pkce.js";
 import {normalizeLoginTheme, DEFAULT_LOGIN_THEME} from './themes.js';
@@ -784,6 +785,17 @@ async function oauthGetUser() {
     // IdP 的 error_description 属于服务端原始错误，只进控制台，界面统一提示
     console.warn('OAuth provider error:', oauthError)
     ElMessage({message: t('loginFailOauth'), type: 'error', plain: true, duration: 6000})
+  }
+
+  // Google Drive 增量授权回调：state=drive:<nonce>，与普通登录/绑定无关
+  if (code && (state || '').startsWith('drive:')) {
+    driveConnect({code, state}).then(() => {
+      router.replace('/files?drive=connected')
+    }).catch(e => {
+      ElMessage({message: e?.message || t('loginFailOauth'), type: 'error', plain: true, duration: 6000})
+      router.replace('/files')
+    })
+    return
   }
 
   if (code) {

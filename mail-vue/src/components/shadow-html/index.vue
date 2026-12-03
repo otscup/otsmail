@@ -12,6 +12,14 @@ const props = defineProps({
   html: {
     type: String,
     required: true
+  },
+  showQuoteLabel: {
+    type: String,
+    default: '显示引用内容'
+  },
+  hideQuoteLabel: {
+    type: String,
+    default: '收起引用内容'
   }
 })
 
@@ -20,6 +28,86 @@ const contentBox = ref(null)
 let shadowRoot = null
 const isDark = ref(false)
 let themeObserver = null
+
+// 图片懒加载：先渲染文字与尺寸占位，图片进入视口（提前 400px）再换成真实 URL。
+// 失败只标记一次，不重试、不反复改写 src。
+const LAZY_SRC_ATTR = 'data-ots-src'
+const PLACEHOLDER_PIXEL = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7'
+let imgObserver = null
+
+function loadLazyImage(img) {
+  const src = img.getAttribute(LAZY_SRC_ATTR)
+  if (!src) return
+  img.classList.add('lazy-loading')
+  img.addEventListener('load', () => {
+    img.classList.remove('lazy-img', 'lazy-loading')
+    img.classList.add('lazy-loaded')
+  }, { once: true })
+  img.addEventListener('error', () => {
+    img.classList.remove('lazy-img', 'lazy-loading')
+    img.classList.add('lazy-failed')
+    img.removeAttribute(LAZY_SRC_ATTR)
+  }, { once: true })
+  img.setAttribute('src', src)
+}
+
+function setupLazyImages() {
+  imgObserver?.disconnect()
+  imgObserver = null
+  if (!shadowRoot) return
+  const images = Array.from(shadowRoot.querySelectorAll('.shadow-content img'))
+  const pending = []
+  images.forEach(img => {
+    const src = img.getAttribute('src') || img.getAttribute(LAZY_SRC_ATTR)
+    if (!src) return
+    // srcset 会让浏览器绕过懒加载直接取图
+    img.removeAttribute('srcset')
+    if (/^(?:data:|cid:)/i.test(src)) return
+    const hasSize = img.hasAttribute('width') || img.hasAttribute('height')
+        || /(?:^|;)\s*(?:max-)?(?:width|height)\s*:/i.test(img.getAttribute('style') || '')
+    img.setAttribute(LAZY_SRC_ATTR, src)
+    img.classList.add('lazy-img')
+    if (!hasSize) img.classList.add('lazy-img-block')
+    img.setAttribute('src', PLACEHOLDER_PIXEL)
+    pending.push(img)
+  })
+  if (pending.length === 0) return
+  if (!('IntersectionObserver' in window)) {
+    pending.forEach(loadLazyImage)
+    return
+  }
+  imgObserver = new IntersectionObserver(entries => {
+    entries.forEach(entry => {
+      if (!entry.isIntersecting) return
+      imgObserver?.unobserve(entry.target)
+      loadLazyImage(entry.target)
+    })
+  }, { rootMargin: '400px 0px' })
+  pending.forEach(img => imgObserver.observe(img))
+}
+
+// 引用块默认折叠：只处理正文最外层、文本足够长的 blockquote / gmail_quote，
+// 避免对每一层嵌套引用都插一个按钮。
+function setupQuoteFolding() {
+  if (!shadowRoot) return
+  const quotes = Array.from(shadowRoot.querySelectorAll('.shadow-content blockquote, .shadow-content .gmail_quote'))
+  quotes.forEach(quote => {
+    if (quote.dataset.otsQuote === '1') return
+    if (quote.parentElement?.closest('blockquote, .gmail_quote')) return
+    if ((quote.textContent || '').trim().length < 80) return
+    quote.dataset.otsQuote = '1'
+    quote.classList.add('ots-quote-collapsed')
+    const toggle = document.createElement('button')
+    toggle.type = 'button'
+    toggle.className = 'ots-quote-toggle'
+    toggle.textContent = props.showQuoteLabel
+    toggle.addEventListener('click', () => {
+      const collapsed = quote.classList.toggle('ots-quote-collapsed')
+      toggle.textContent = collapsed ? props.showQuoteLabel : props.hideQuoteLabel
+    })
+    quote.parentNode?.insertBefore(toggle, quote)
+  })
+}
 
 // 邮件正文是完全不可信的输入（任何人给你的地址发一封邮件就能投递 HTML）。
 // Shadow DOM 只隔离样式，不是安全边界 —— 脚本照样在主页面上下文执行。
@@ -205,11 +293,77 @@ function updateContent() {
         height: auto !important;
       }
 
+      /* 图片占位骨架：有宽高属性的图片直接撑出占位，没有尺寸的给一个块级最小高度 */
+      img.lazy-img {
+        background: linear-gradient(100deg, #eef1f5 25%, #f7f9fc 37%, #eef1f5 63%);
+        background-size: 300% 100%;
+        animation: ots-lazy-shimmer 1.4s ease infinite;
+        border-radius: 4px;
+      }
+
+      img.lazy-img-block {
+        min-width: 120px;
+        min-height: 60px;
+      }
+
+      img.lazy-loaded,
+      img.lazy-loaded.lazy-img-block {
+        min-width: 0;
+        min-height: 0;
+        background: none;
+        animation: none;
+      }
+
+      /* 加载失败保持固定占位，不重试 */
+      img.lazy-failed {
+        min-height: 48px;
+        background: repeating-linear-gradient(135deg, #f1f3f7 0 8px, #e7ebf1 8px 16px);
+        border-radius: 4px;
+        opacity: .7;
+      }
+
+      :host(.is-dark) img.lazy-img {
+        background: linear-gradient(100deg, #1f2937 25%, #2b3648 37%, #1f2937 63%);
+        background-size: 300% 100%;
+      }
+
+      :host(.is-dark) img.lazy-failed {
+        background: repeating-linear-gradient(135deg, #1f2937 0 8px, #273244 8px 16px);
+      }
+
+      @keyframes ots-lazy-shimmer {
+        0% { background-position: 100% 0; }
+        100% { background-position: 0 0; }
+      }
+
+      /* 引用块折叠 */
+      .ots-quote-collapsed {
+        display: none !important;
+      }
+
+      .ots-quote-toggle {
+        all: unset;
+        display: inline-flex;
+        align-items: center;
+        margin: 6px 0;
+        padding: 2px 8px;
+        border: 1px solid rgba(120, 128, 145, .35);
+        border-radius: 6px;
+        font-size: 12px;
+        line-height: 18px;
+        color: #0E70DF !important;
+        background-color: rgba(120, 128, 145, .08) !important;
+        cursor: pointer;
+      }
+
     </style>
     <div class="shadow-content">
       ${cleanedHtml}
     </div>
   `;
+
+  setupLazyImages()
+  setupQuoteFolding()
 }
 
 function autoScale() {
@@ -245,7 +399,11 @@ onMounted(() => {
   autoScale()
 })
 
-onBeforeUnmount(() => themeObserver?.disconnect())
+onBeforeUnmount(() => {
+  themeObserver?.disconnect()
+  imgObserver?.disconnect()
+  imgObserver = null
+})
 
 onUpdated(() => {
   // Vue may replace the host node; only rebuild if the shadow root was lost.

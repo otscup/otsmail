@@ -5,6 +5,7 @@ let sseController = null;
 let retryTimer = null;
 let stopped = true;
 let wsFailures = 0;
+let sseLive = false;
 
 function apiBase() {
   return (import.meta.env.VITE_BASE_URL || '/api').replace(/\/$/, '');
@@ -41,6 +42,7 @@ function startSse(token) {
       });
       if (!response.ok || !response.body) throw new Error(`SSE ${response.status}`);
       if (!response.headers.get('content-type')?.includes('text/event-stream')) return;
+      sseLive = true;
       const reader = response.body.getReader();
       const decoder = new TextDecoder();
       let buffer = '';
@@ -57,7 +59,9 @@ function startSse(token) {
           }
         }
       }
+      sseLive = false;
     } catch {
+      sseLive = false;
       if (signal.aborted) return;
     }
     if (!signal.aborted) retryTimer = setTimeout(connect, 5000);
@@ -108,8 +112,15 @@ export function startEmailEvents(callback) {
   connectWs(token);
 }
 
+// 实时通道（WS 在线或 SSE 正在收流）可用时，列表轮询应退为兜底，避免双通道重复请求
+export function isEmailEventsLive() {
+  if (ws && ws.readyState === WebSocket.OPEN) return true;
+  return sseLive;
+}
+
 export function stopEmailEvents() {
   stopped = true;
+  sseLive = false;
   if (retryTimer) clearTimeout(retryTimer);
   retryTimer = null;
   if (ws) {

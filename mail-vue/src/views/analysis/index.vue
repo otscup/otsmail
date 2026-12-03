@@ -131,6 +131,11 @@
           {{ $t('cfRequestFailed') }}: {{ cloudflare.error }}
         </div>
         <div v-else-if="cloudflare.configured" class="cf-body">
+          <div v-if="cfDatasetErrors.length" class="cf-empty cf-error">
+            <div v-for="[name, message] in cfDatasetErrors" :key="name">
+              {{ $t('cfRequestFailed') }} · {{ name }}: {{ message }}
+            </div>
+          </div>
           <div class="cf-totals">
             <div class="cf-total">
               <span class="cf-total-icon"><Icon icon="mdi:chart-line" width="18"/></span>
@@ -378,15 +383,27 @@ const cloudflare = reactive({
   apps: [],
   d1: null,
   d1Today: null,
+  d1Error: '',
+  workersError: '',
   do: null,
   doToday: null,
   doError: '',
   kv: null,
   kvError: '',
   r2: null,
+  r2Error: '',
   fetchedAt: '',
   error: ''
 })
+
+// 单个数据集失败时后端返回部分数据 + 各自错误字段，这里统一展示，不再整页空白
+const cfDatasetErrors = computed(() => [
+  ['Workers', cloudflare.workersError],
+  ['D1', cloudflare.d1Error],
+  ['DO', cloudflare.doError],
+  ['KV', cloudflare.kvError],
+  ['R2', cloudflare.r2Error]
+].filter(([, message]) => message))
 
 const CF_COLORS = ['#3CB2FF', '#13DEB9', '#FBBF24', '#FF7F50', '#BAE6FD', '#C084FC']
 const cfD1El = ref(null)

@@ -60,6 +60,9 @@
       <el-tooltip v-if="emailStore.contentData.showReply" :content="$t('forward')" placement="bottom">
         <Icon class="icon" v-perm="'email:send'" @click="openForward" icon="iconoir:arrow-up-right" width="20" height="20" />
       </el-tooltip>
+      <el-tooltip :content="$t('shareEmail')" placement="bottom">
+        <Icon class="icon" icon="mdi:share-variant-outline" width="20" height="20" @click="openShareEmail"/>
+      </el-tooltip>
       <el-tooltip
           :content="translationState === 'translated' ? $t('showOriginal') : $t('translate')"
           placement="top">
@@ -121,6 +124,38 @@
             <el-alert v-if="email.status === 4" :closable="false" :title="$t('complained')" class="email-msg" type="warning" show-icon />
             <el-alert v-if="email.status === 5" :closable="false" :title="$t('delayed')" class="email-msg" type="warning" show-icon />
           </div>
+          <div v-if="threadLoading" class="thread-history-loading">
+            <el-skeleton :rows="2" animated />
+          </div>
+          <div v-else-if="threadMessages.length > 0" class="thread-history">
+            <div class="thread-history-head">
+              <Icon icon="mdi:forum-outline" width="16" height="16"/>
+              <span>{{ $t('threadHistory') }}</span>
+              <b>{{ threadMessages.length + 1 }}</b>
+            </div>
+            <div v-for="msg in threadMessages" :key="msg.emailId" class="thread-msg"
+                 :class="{ expanded: isThreadExpanded(msg) }">
+              <button type="button" class="thread-msg-head" @click="toggleThreadMessage(msg)">
+                <span class="thread-avatar">{{ senderInitial(msg.name || msg.sendEmail) }}</span>
+                <span class="thread-meta">
+                  <span class="thread-name">{{ msg.name || msg.sendEmail }}</span>
+                  <span class="thread-snippet">{{ msg.text }}</span>
+                </span>
+                <span class="thread-time">{{ formatDetailDate(msg.createTime) }}</span>
+                <Icon :icon="isThreadExpanded(msg) ? 'mdi:chevron-up' : 'mdi:chevron-down'" width="18" height="18"/>
+              </button>
+              <div v-if="isThreadExpanded(msg)" class="thread-body">
+                <div v-if="threadDetailLoading[msg.emailId]" class="thread-body-loading">
+                  <el-skeleton :rows="4" animated />
+                </div>
+                <ShadowHtml v-else-if="threadDetails[msg.emailId]?.content" class="shadow-html thread-shadow"
+                            :html="formatImage(threadDetails[msg.emailId].content)"
+                            :show-quote-label="$t('showQuotedText')"
+                            :hide-quote-label="$t('hideQuotedText')"/>
+                <pre v-else class="email-text thread-text">{{ threadDetails[msg.emailId]?.text || msg.text }}</pre>
+              </div>
+            </div>
+          </div>
           <el-alert v-if="senderUnverified" class="sender-risk" type="warning" :closable="false" show-icon
                     :title="$t('senderUnverified')" :description="$t('senderUnverifiedDesc')" />
           <div v-if="calendarEvent" class="calendar-card">
@@ -164,8 +199,19 @@
             <el-link type="primary" @click="toggleOriginal">&nbsp;{{ $t('showOriginal') }}</el-link>
           </el-alert>
           <el-scrollbar class="htm-scrollbar" :class="email.attList.length === 0 ? 'bottom-distance' : ''">
-            <ShadowHtml class="shadow-html" :html="formatImage(displayContent)" v-if="displayContent" />
-            <pre v-else class="email-text" >{{email.text}}</pre>
+            <!-- 列表投影只带截断正文：正文就绪前先给稳定骨架，别把半截 HTML 画成空框 -->
+            <div v-if="detailLoading" class="detail-body-skeleton"><el-skeleton :rows="7" animated /></div>
+            <template v-else>
+              <div v-if="detailError" class="detail-body-error">
+                <span>{{ $t('loadFailed') }}</span>
+                <button type="button" @click="loadFullDetail">{{ $t('retry') }}</button>
+              </div>
+              <ShadowHtml class="shadow-html" :html="formatImage(displayContent)" v-if="displayContent"
+                        :show-quote-label="$t('showQuotedText')"
+                        :hide-quote-label="$t('hideQuotedText')" />
+              <pre v-else class="email-text" >{{email.text}}</pre>
+            </template>
+
           </el-scrollbar>
           <div class="detail-actions" v-if="emailStore.contentData.showReply" v-perm="'email:send'">
             <el-button round @click="openReply">
@@ -190,11 +236,20 @@
                   <Icon v-bind="getIconByName(att.filename)" />
                 </div>
                 <div class="att-name" @click="openAttachment(att)">
-                  {{ att.filename }}
+                  <span class="att-filename">{{ att.filename }}</span>
+                  <span class="att-share-line">
+                    <span class="att-share-tag" :class="{on: (attShareMap[att.attId]?.activeCount || 0) > 0}">
+                      {{ (attShareMap[att.attId]?.activeCount || 0) > 0 ? $t('shareActive') : $t('shareInactive') }}
+                    </span>
+                    <span>{{ $t('shareViews') }} {{ attShareMap[att.attId]?.viewCount || 0 }}</span>
+                    <span>·</span>
+                    <span>{{ $t('shareDownloads') }} {{ attShareMap[att.attId]?.downloadCount || 0 }}</span>
+                  </span>
                 </div>
                 <div class="att-size">{{ formatBytes(att.size) }}</div>
                 <div class="opt-icon att-icon">
                   <Icon v-if="onlyOfficeEnabled && isOnlyOffice(att.filename)" icon="mdi:file-edit-outline" width="22" height="22" title="编辑（ONLYOFFICE）" @click="openOnlyOffice(att)"/>
+                  <Icon icon="mdi:share-variant-outline" width="22" height="22" :title="$t('shareFile')" @click.stop="openShareAttachment(att)"/>
                   <Icon v-if="isImage(att.filename) || isPreviewable(att.filename) || isOnlyOffice(att.filename) || isCsv(att.filename) || isMarkdown(att.filename)" icon="hugeicons:view" width="22" height="22" title="预览" @click="openAttachment(att)"/>
                   <a :href="fileUrl(att)" download @click.prevent="downloadAttachment(att)">
                     <Icon icon="system-uicons:push-down" width="22" height="22"/>
@@ -212,6 +267,7 @@
         show-progress
         @close="showPreview = false"
     />
+    <ShareDialog v-model="shareVisible" :target="shareTarget" @created="loadAttachmentShareStats"/>
     <el-dialog v-model="showAttachmentPreview" :title="attachmentName" width="min(1000px, 94vw)"
                :fullscreen="attachmentFullscreen" class="att-preview-dialog" destroy-on-close
                @closed="attachmentFullscreen = false">
@@ -256,12 +312,13 @@
 </template>
 <script setup>
 import ShadowHtml from '@/components/shadow-html/index.vue'
+import ShareDialog from '@/components/share-dialog/index.vue'
 import {reactive, ref, watch, onMounted, onUnmounted, nextTick} from "vue";
 import DOMPurify from 'dompurify'
 import { marked } from 'marked'
 import {useRouter} from 'vue-router'
 import {ElMessage, ElMessageBox} from 'element-plus'
-import {emailDelete, emailRead, emailDetail, emailSpam, emailSpamCancel, emailMoveCategory, emailRetry, emailLearn} from "@/request/email.js";
+import {emailDelete, emailRead, emailDetail, emailSpam, emailSpamCancel, emailMoveCategory, emailRetry, emailLearn, emailThread} from "@/request/email.js";
 import {Icon} from "@iconify/vue";
 import {useEmailStore} from "@/store/email.js";
 import {useAccountStore} from "@/store/account.js";
@@ -278,6 +335,7 @@ import {EmailUnreadEnum} from "@/enums/email-enum.js";
 import {translateEmail} from "@/request/translation.js";
 import {aiSummary} from "@/request/ai.js";
 import {contactAdd} from "@/request/contact.js";
+import {attachmentShareStats} from "@/request/share.js";
 import {computed} from "vue";
 
 const uiStore = useUiStore();
@@ -290,6 +348,18 @@ const props = defineProps({
 const emit = defineEmits(['close'])
 const router = useRouter()
 const email = emailStore.contentData.email
+// 列表投影会把 content 截断到 2000 字符（text 4000），首帧常常只剩空壳样式块。
+// 详情回来之前用稳定骨架占位，避免先出现一个空框再跳变。
+const detailLoading = ref(false)
+const detailError = ref(false)
+
+function rowContentIncomplete(row) {
+  const html = String(row?.content || '')
+  const text = String(row?.text || '')
+  return !html.trim() || html.length >= 2000 || (!html.trim() && text.length >= 4000)
+}
+
+detailLoading.value = !!(email && rowContentIncomplete(email))
 const senderUnverified = computed(() => email?.authDmarc === 'fail' || (email?.authDmarc !== 'pass' && email?.authSpf === 'fail'))
 const calendarEvent = ref(null)
 
@@ -367,6 +437,53 @@ const attachmentCsvError = ref('')
 const officeLoading = ref(false)
 const showSummary = ref(false)
 const detailsOpen = ref(false)
+// ---- 分享 ----
+const shareVisible = ref(false)
+const shareTarget = ref(null)
+const attShareMap = ref({})
+
+async function loadAttachmentShareStats() {
+  const emailId = emailStore.contentData.email?.emailId
+  if (!emailId) {
+    attShareMap.value = {}
+    return
+  }
+  try {
+    attShareMap.value = await attachmentShareStats(emailId) || {}
+  } catch {
+    attShareMap.value = {}
+  }
+}
+
+watch(() => emailStore.contentData.email?.emailId, loadAttachmentShareStats, {immediate: true})
+
+function openShareEmail() {
+  if (!email?.emailId) return
+  shareTarget.value = {
+    kind: 0,
+    emailId: email.emailId,
+    title: displaySubject.value || email.subject || 'Email'
+  }
+  shareVisible.value = true
+}
+
+function openShareAttachment(att) {
+  if (!email?.emailId || !att?.attId) return
+  shareTarget.value = {
+    kind: 1,
+    emailId: email.emailId,
+    attId: att.attId,
+    title: att.filename || 'Attachment'
+  }
+  shareVisible.value = true
+}
+// ---- 会话历史 ----
+const threadMessages = ref([])
+const threadLoading = ref(false)
+const expandedThreadIds = ref([])
+const threadDetails = reactive({})
+const threadDetailLoading = reactive({})
+let loadedThreadKey = ''
 const summary = ref('')
 const summaryLoading = ref(false)
 const summaryError = ref('')
@@ -408,6 +525,54 @@ function senderInitial(name) {
   const v = String(name || email?.sendEmail || '?').trim()
   if (/^[\u3400-\u9fff]/.test(v)) return v.slice(0, 1)
   return v.split(/\s+/).map(x => x[0] || '').join('').slice(0, 2).toUpperCase() || '?'
+}
+
+// ---- 会话历史：当前邮件作为主体，其余邮件折叠展示，点击逐封加载 ----
+async function loadThreadHistory() {
+  const key = email?.threadKey
+  if (!key || key === loadedThreadKey) return
+  loadedThreadKey = key
+  threadLoading.value = true
+  try {
+    const data = await emailThread(key)
+    const list = (data.list || []).filter(msg => Number(msg.emailId) !== Number(email.emailId))
+    threadMessages.value = list
+    if (emailStore.contentData.showUnread) {
+      const unreadIds = list
+          .filter(msg => Number(msg.unread) === EmailUnreadEnum.UNREAD)
+          .map(msg => msg.emailId)
+      if (unreadIds.length > 0) {
+        list.forEach(msg => { if (unreadIds.includes(msg.emailId)) msg.unread = EmailUnreadEnum.READ })
+        emailRead(unreadIds).then(() => emailStore.emailScroll?.loadCategoryCounts?.())
+      }
+    }
+  } catch (e) {
+    threadMessages.value = []
+  } finally {
+    threadLoading.value = false
+  }
+}
+
+function isThreadExpanded(msg) {
+  return expandedThreadIds.value.includes(msg.emailId)
+}
+
+async function toggleThreadMessage(msg) {
+  const index = expandedThreadIds.value.indexOf(msg.emailId)
+  if (index > -1) {
+    expandedThreadIds.value.splice(index, 1)
+    return
+  }
+  expandedThreadIds.value.push(msg.emailId)
+  if (threadDetails[msg.emailId] || threadDetailLoading[msg.emailId]) return
+  threadDetailLoading[msg.emailId] = true
+  try {
+    threadDetails[msg.emailId] = await emailDetail(msg.emailId)
+  } catch (e) {
+    threadDetails[msg.emailId] = { content: '', text: msg.text || '' }
+  } finally {
+    threadDetailLoading[msg.emailId] = false
+  }
 }
 
 async function copyOtp() {
@@ -521,6 +686,26 @@ watch(() => accountStore.currentAccountId, () => {
   handleBack()
 })
 
+async function loadFullDetail() {
+  if (!email?.emailId) return
+  const needsBody = rowContentIncomplete(email)
+  if (needsBody) detailLoading.value = true
+  detailError.value = false
+  try {
+    const detail = await emailDetail(email.emailId)
+    // 就地合并，保持模板 `email` 引用与响应式
+    Object.assign(email, detail)
+    loadCalendarEvent()
+    // 详情里带回 threadKey 后加载会话历史（列表投影也带 threadKey）
+    if (email.threadKey) loadThreadHistory()
+  } catch (e) {
+    // 失败给重试入口，不把截断正文当完整内容展示
+    detailError.value = true
+  } finally {
+    detailLoading.value = false
+  }
+}
+
 onMounted(async () => {
   document.addEventListener('fullscreenchange', onFullscreenChange)
   // T-02 edge: persisted contentData.email null -> no recoverable id, fall back to inbox list
@@ -528,18 +713,7 @@ onMounted(async () => {
     if (!props.embedded) router.replace('/inbox')
     return
   }
-  // The list projection truncates content for D1 cost; always load the full
-  // detail before rendering so long <head>/CSS blocks cannot hide the body.
-  if (email && email.emailId) {
-    try {
-      const detail = await emailDetail(email.emailId)
-      // 就地合并，保持模板 `email` 引用与响应式
-      Object.assign(email, detail)
-    } catch (e) {
-      // 兜底失败不阻塞其它 onMounted 逻辑（错误已有 axios 拦截器 Toast）
-    }
-    loadCalendarEvent()
-  }
+  await loadFullDetail()
   if (emailStore.contentData.showUnread && email.unread === EmailUnreadEnum.UNREAD) {
     email.unread = EmailUnreadEnum.READ;
     emailStore.markListRead(email.emailId);
@@ -1075,10 +1249,35 @@ const handleDelete = () => {
         .att-name {
           margin-left: 8px;
           margin-right: 8px;
-          white-space: nowrap;
-          overflow: hidden;
-          text-overflow: ellipsis;
-          word-break: break-all;
+          min-width: 0;
+          display: flex;
+          flex-direction: column;
+          gap: 2px;
+          .att-filename {
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            word-break: break-all;
+          }
+          .att-share-line {
+            display: flex;
+            align-items: center;
+            gap: 5px;
+            font-size: 11px;
+            line-height: 1.2;
+            color: var(--secondary-text-color);
+            white-space: nowrap;
+          }
+          .att-share-tag {
+            padding: 0 5px;
+            border-radius: 3px;
+            background: rgba(0, 0, 0, .06);
+            color: var(--secondary-text-color);
+            &.on {
+              color: #18a058;
+              background: rgba(24, 160, 88, .1);
+            }
+          }
         }
 
         .att-image {
@@ -1193,6 +1392,32 @@ const handleDelete = () => {
   margin: 0;
 }
 
+.detail-body-skeleton {
+  min-height: 360px;
+  padding: 4px 0;
+}
+
+.detail-body-error {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 6px 0 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--rd-line, #e7e9ee);
+  border-radius: 10px;
+  color: var(--rd-muted, #6b7280);
+  font-size: 13px;
+
+  button {
+    border: 0;
+    background: transparent;
+    color: var(--rd-accent, #0e70df);
+    font-weight: 600;
+    cursor: pointer;
+    padding: 0;
+  }
+}
+
 .bottom-distance {
   margin-bottom: 30px;
 }
@@ -1223,4 +1448,75 @@ const handleDelete = () => {
 .calendar-main strong { font-size:13px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .calendar-main small { font-size:11px; color:var(--rd-muted); }
 .spinning { animation: spin 1s linear infinite; }
+
+/* ---- 会话历史 ---- */
+.thread-history-loading { margin: 0 0 14px; }
+.thread-history {
+  margin: 0 0 16px;
+  border: 1px solid var(--rd-line);
+  border-radius: 10px;
+  background: var(--rd-panel);
+  overflow: hidden;
+}
+.thread-history-head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 9px 12px;
+  border-bottom: 1px solid var(--rd-line);
+  font-size: 11.5px;
+  font-weight: 650;
+  color: var(--rd-muted);
+}
+.thread-history-head b {
+  margin-left: auto;
+  padding: 1px 7px;
+  border-radius: 9px;
+  background: var(--rd-accent-weak);
+  color: var(--rd-accent);
+  font-size: 11px;
+}
+.thread-msg + .thread-msg { border-top: 1px solid var(--rd-line); }
+.thread-msg-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 9px 12px;
+  border: 0;
+  background: transparent;
+  color: var(--rd-text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.thread-msg-head:hover { background: var(--rd-panel-2, rgba(120, 128, 145, .06)); }
+.thread-avatar {
+  flex: 0 0 26px;
+  width: 26px;
+  height: 26px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  background: var(--rd-accent-weak);
+  color: var(--rd-accent);
+  font-size: 10px;
+  font-weight: 750;
+}
+.thread-meta { flex: 1 1 auto; min-width: 0; display: grid; gap: 1px; }
+.thread-name { font-size: 12px; font-weight: 650; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.thread-snippet { font-size: 11px; color: var(--rd-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.thread-time { flex: 0 0 auto; font-size: 10.5px; color: var(--rd-faint); }
+.thread-msg.expanded .thread-msg-head { background: var(--rd-accent-weak); }
+.thread-body {
+  padding: 10px 12px 14px 48px;
+  border-top: 1px dashed var(--rd-line);
+}
+.thread-body-loading { padding: 4px 0; }
+.thread-shadow { display: block; }
+.thread-text { font-size: 13px; }
+@media (max-width: 640px) {
+  .thread-body { padding-left: 12px; }
+  .thread-time { display: none; }
+}
 </style>

@@ -102,66 +102,62 @@
 
     <div class="container">
       <div class="title">{{ $t('thirdPartyAccounts') }}</div>
-      <div class="item oauth-item" v-if="settingStore.settings.githubSwitch">
-        <div class="provider-label"><Icon icon="mingcute:github-line" width="18" height="18"/><span>GitHub</span></div>
-        <div class="binding-actions">
-          <template v-if="bindingFor('github')">
-            <span class="bound-account">{{ $t('boundAs', {name: bindingLabel(bindingFor('github'))}) }}</span>
-            <el-button link type="danger" @click="unbindProvider('github')">{{ $t('unbind') }}</el-button>
-          </template>
-          <el-button v-else type="primary" @click="bindGithub">{{ $t('bindProvider', {name:'GitHub'}) }}</el-button>
+      <div class="item oauth-item oauth-row" v-for="provider in oauthRows" :key="provider.key">
+        <div class="binding-main">
+          <span class="binding-icon">
+            <img v-if="provider.image" :src="provider.icon" class="oidc-icon" alt=""/>
+            <Icon v-else :icon="provider.icon" width="18" height="18"/>
+          </span>
+          <div class="binding-text">
+            <div class="binding-name">{{ provider.name }}</div>
+            <div class="binding-account" :class="{ 'is-empty': !bindingFor(provider.key) }">
+              {{ bindingFor(provider.key) ? bindingLabel(bindingFor(provider.key)) : $t('notBound') }}
+            </div>
+          </div>
         </div>
-      </div>
-      <div class="item oauth-item" v-if="settingStore.settings.googleSwitch">
-        <div class="provider-label"><Icon icon="flat-color-icons:google" width="18" height="18"/><span>Google</span></div>
-        <div class="binding-actions">
-          <template v-if="bindingFor('google')">
-            <span class="bound-account">{{ $t('boundAs', {name: bindingLabel(bindingFor('google'))}) }}</span>
-            <el-button link type="danger" @click="unbindProvider('google')">{{ $t('unbind') }}</el-button>
+        <div class="binding-side">
+          <el-tag size="small" round effect="plain" :type="bindingTagType(provider.key)">
+            {{ bindingStatusText(provider.key) }}
+          </el-tag>
+          <el-switch v-if="provider.toggle && bindingFor(provider.key)" class="binding-switch"
+                     :model-value="bindingFor(provider.key).active !== 0"
+                     @change="val => toggleBinding(provider.key, val)"/>
+          <template v-if="bindingFor(provider.key)">
+            <button type="button" class="binding-unbind" :disabled="unbindLocked(provider.key)"
+                    :title="unbindLocked(provider.key) ? $t('unbindLastMethodHint') : ''"
+                    @click="unbindProvider(provider.key)">{{ $t('unbind') }}</button>
           </template>
-          <el-button v-else type="primary" @click="bindGoogle">{{ $t('bindProvider', {name:'Google'}) }}</el-button>
+          <el-button v-else class="binding-bind" size="small" type="primary" @click="provider.bind()">
+            {{ $t('bindProvider', {name: provider.name}) }}
+          </el-button>
         </div>
-      </div>
-      <div class="item oauth-item" v-if="settingStore.settings.linuxdoSwitch">
-        <div class="provider-label"><Icon icon="simple-icons:linux" width="18" height="18"/><span>LinuxDo</span></div>
-        <div class="binding-actions">
-          <template v-if="bindingFor('linuxdo')">
-            <span class="bound-account">{{ $t('boundAs', {name: bindingLabel(bindingFor('linuxdo'))}) }}</span>
-            <el-button link type="danger" @click="unbindProvider('linuxdo')">{{ $t('unbind') }}</el-button>
-          </template>
-          <el-button v-else type="primary" @click="bindLinuxDo">{{ $t('bindProvider', {name:'LinuxDo'}) }}</el-button>
-        </div>
-      </div>
-      <div class="item oauth-item" v-for="provider in enabledOidcProviders" :key="provider.id">
-        <div class="provider-label">
-          <img v-if="isImageIcon(provider.icon)" :src="normalizeIcon(provider.icon)" class="oidc-icon" alt=""/>
-          <Icon v-else :icon="provider.icon || 'mingcute:shield-check-line'" width="18" height="18"/>
-          <span>{{ provider.name || 'SSO' }}</span>
-        </div>
-        <div class="binding-actions">
-          <template v-if="bindingFor(oidcProviderKey(provider))">
-            <span class="bound-account">{{ $t('boundAs', {name: bindingLabel(bindingFor(oidcProviderKey(provider)))}) }}</span>
-            <el-switch :model-value="bindingFor(oidcProviderKey(provider)).active !== 0"
-                       @change="val => toggleBinding(oidcProviderKey(provider), val)"/>
-            <el-button link type="danger" @click="unbindProvider(oidcProviderKey(provider))">{{ $t('unbind') }}</el-button>
-          </template>
-          <el-button v-else type="primary" @click="bindOidc(provider.id)">{{ $t('bindProvider', {name: provider.name || 'SSO'}) }}</el-button>
+        <div v-if="bindingFor(provider.key) && unbindLocked(provider.key)" class="binding-hint">
+          <Icon icon="mdi:lock-outline" width="13" height="13"/><span>{{ $t('unbindLastMethodHint') }}</span>
         </div>
       </div>
 
       <!-- Passkey (WebAuthn 通行密钥) -->
-      <div class="item oauth-item">
-        <div class="provider-label">
-          <Icon icon="solar:key-minimalistic-square-line-duotone" width="18" height="18"/>
-          <span>Passkey 通行密钥</span>
+      <div class="item oauth-item oauth-row">
+        <div class="binding-main">
+          <span class="binding-icon">
+            <Icon icon="solar:key-minimalistic-square-line-duotone" width="18" height="18"/>
+          </span>
+          <div class="binding-text">
+            <div class="binding-name">Passkey 通行密钥</div>
+            <div class="binding-account" :class="{ 'is-empty': !passkeyList.length }">
+              {{ passkeyList.length ? `已绑定 ${passkeyList.length} 个密钥` : $t('notBound') }}
+            </div>
+          </div>
         </div>
-        <div class="binding-actions">
+        <div class="binding-side">
+          <el-tag size="small" round effect="plain" :type="passkeyList.length ? 'success' : 'info'">
+            {{ passkeyList.length ? $t('bound') : $t('notBound') }}
+          </el-tag>
           <template v-if="passkeyList.length">
-            <span class="bound-account">已绑定 {{ passkeyList.length }} 个密钥</span>
-            <el-button link type="primary" @click="addPasskey">添加新密钥</el-button>
-            <el-button link type="danger" @click="clearPasskeys">管理</el-button>
+            <button type="button" class="binding-action" @click="addPasskey">添加新密钥</button>
+            <button type="button" class="binding-unbind" @click="clearPasskeys">管理</button>
           </template>
-          <el-button v-else type="primary" :loading="passkeyLoading" @click="addPasskey">添加 Passkey</el-button>
+          <el-button v-else class="binding-bind" size="small" type="primary" :loading="passkeyLoading" @click="addPasskey">添加 Passkey</el-button>
         </div>
       </div>
       <!-- Passkey 列表：按创建时间与凭据 ID 前缀区分，支持单条删除 -->
@@ -404,6 +400,54 @@ function bindingFor(provider) {
 }
 function bindingLabel(binding) {
   return binding?.name || binding?.username || t('boundAccount')
+}
+
+// 第三方登录方式统一成一行数据，GitHub/Google/LinuxDo 与企业 SSO 共用同一套渲染
+const oauthRows = computed(() => {
+  const settings = settingStore.settings
+  const rows = []
+  if (settings.githubSwitch) {
+    rows.push({key: 'github', name: 'GitHub', icon: 'mingcute:github-line', bind: bindGithub})
+  }
+  if (settings.googleSwitch) {
+    rows.push({key: 'google', name: 'Google', icon: 'flat-color-icons:google', bind: bindGoogle})
+  }
+  if (settings.linuxdoSwitch) {
+    rows.push({key: 'linuxdo', name: 'LinuxDo', icon: 'simple-icons:linux', bind: bindLinuxDo})
+  }
+  for (const provider of enabledOidcProviders.value) {
+    const image = isImageIcon(provider.icon)
+    rows.push({
+      key: oidcProviderKey(provider),
+      name: provider.name || 'SSO',
+      icon: image ? normalizeIcon(provider.icon) : (provider.icon || 'mingcute:shield-check-line'),
+      image,
+      toggle: true,
+      bind: () => bindOidc(provider.id)
+    })
+  }
+  return rows
+})
+
+function bindingStatusText(provider) {
+  const binding = bindingFor(provider)
+  if (!binding) return t('notBound')
+  return binding.active === 0 ? t('bindingPaused') : t('bound')
+}
+
+function bindingTagType(provider) {
+  const binding = bindingFor(provider)
+  if (!binding) return 'info'
+  return binding.active === 0 ? 'info' : 'success'
+}
+
+// 若解绑后既没有密码登录、也没有 Passkey 和别的第三方账号，则不允许解绑，并给出原因
+function unbindLocked(provider) {
+  const binding = bindingFor(provider)
+  if (!binding || binding.active === 0) return false
+  if (userStore.user.disablePasswordLogin !== true) return false
+  if (passkeyList.value.length > 0) return false
+  return !oauthBindingList.value.some(item => item.provider !== provider && item.active !== 0)
 }
 function normalizeIcon(icon) {
   return String(icon || '').replace(/\\\//g, '/').replace(/\\:/g, ':').trim()
@@ -1219,43 +1263,173 @@ async function toggleNotify(value) {
       }
     }
 
-    .item.oauth-item {
-      grid-template-columns: 160px minmax(0, 1fr);
-      gap: 40px;
+    /* 第三方绑定：图标 + 平台/账号 + 状态 + 右侧操作 */
+    .item.oauth-item.oauth-row {
       align-items: center;
 
-      @media (max-width: 767px) {
-        grid-template-columns: 110px minmax(0, 1fr);
-        gap: 12px;
+      /* 抵消 .item 对子元素的文字裁切规则 */
+      > div {
+        overflow: visible;
+        white-space: normal;
+        text-overflow: clip;
+      }
+
+      > div:first-child {
+        font-weight: normal;
       }
     }
 
-    .provider-label,
-    .binding-actions {
+    /* 窄屏布局见文件末尾的全局样式块（需要压过 redesign.css 的 !important 规则） */
+    .binding-side {
+      justify-content: flex-end;
+    }
+
+    .binding-main {
       display: flex;
       align-items: center;
-      gap: 8px;
+      gap: 10px;
       min-width: 0;
     }
 
-    .binding-actions {
-      justify-content: flex-end;
-      flex-wrap: wrap;
+    .binding-icon {
+      display: grid;
+      place-items: center;
+      flex: 0 0 auto;
+      width: 34px;
+      height: 34px;
+      border-radius: 9px;
+      background: var(--rd-panel-2, rgba(148, 163, 184, .12));
+      color: var(--rd-text, var(--label));
     }
 
-    .bound-account {
+    .binding-text {
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 1px;
+    }
+
+    .binding-name {
       overflow: hidden;
-      text-overflow: ellipsis;
       white-space: nowrap;
-      color: var(--label);
-      font-weight: normal;
+      text-overflow: ellipsis;
+      font-size: 14px;
+      font-weight: 600;
+      line-height: 1.4;
+      color: var(--rd-text, var(--label));
+    }
+
+    .binding-account {
+      overflow: hidden;
+      white-space: nowrap;
+      text-overflow: ellipsis;
+      font-size: 12px;
+      line-height: 1.4;
+      color: var(--rd-muted, var(--label-2));
+    }
+
+    .binding-account.is-empty {
+      color: var(--rd-faint, var(--label-3));
+    }
+
+    .binding-side {
+      display: flex;
+      align-items: center;
+      justify-content: flex-end;
+      gap: 8px;
+      min-width: 0;
+
+      .el-tag {
+        flex: none;
+      }
+    }
+
+    .binding-switch {
+      flex: none;
+    }
+
+    /* 绑定按钮：覆盖全局 44px 胶囊高度，避免在行内显得过重 */
+    .binding-bind.el-button {
+      flex: none;
+      min-height: 30px !important;
+      height: 30px !important;
+      padding: 0 14px !important;
+      border-radius: 999px !important;
+      font-size: 12.5px !important;
+    }
+
+    /* 次要文字操作（添加新密钥） */
+    .binding-action {
+      flex: none;
+      padding: 5px 8px;
+      border: 0;
+      border-radius: 8px;
+      background: transparent;
+      color: var(--rd-accent, var(--blue, #0a84ff));
+      font-size: 12.5px;
+      line-height: 1.2;
+      cursor: pointer;
+      transition: background .15s ease, color .15s ease;
+    }
+
+    .binding-action:hover {
+      background: var(--rd-accent-weak, rgba(10, 132, 255, .09));
+    }
+
+    .binding-action:focus-visible {
+      outline: 2px solid var(--rd-accent, #0a84ff);
+      outline-offset: 1px;
+    }
+
+    /* 解绑是破坏性次要操作：透明底 + 危险色，悬停才出现浅底色 */
+    .binding-unbind {
+      flex: none;
+      padding: 5px 10px;
+      border: 1px solid transparent;
+      border-radius: 8px;
+      background: transparent;
+      color: #e5484d;
+      font-size: 12.5px;
+      line-height: 1.2;
+      cursor: pointer;
+      transition: color .15s ease, background .15s ease, border-color .15s ease;
+    }
+
+    .binding-unbind:hover {
+      background: rgba(229, 72, 77, .08);
+      border-color: rgba(229, 72, 77, .28);
+    }
+
+    .binding-unbind:focus-visible {
+      outline: 2px solid rgba(229, 72, 77, .45);
+      outline-offset: 1px;
+    }
+
+    .binding-unbind:disabled {
+      color: var(--rd-faint, var(--label-3));
+      background: transparent;
+      border-color: transparent;
+      cursor: not-allowed;
+    }
+
+    .binding-hint {
+      grid-column: 1 / -1;
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      margin-top: -2px;
+      padding-left: 44px;
+      font-size: 12px;
+      line-height: 1.5;
+      color: var(--rd-muted, var(--label-2));
+      text-align: left !important;
     }
 
     .oidc-icon {
-      width: 18px;
-      height: 18px;
+      width: 20px;
+      height: 20px;
       object-fit: contain;
-      border-radius: 4px;
+      border-radius: 5px;
     }
   }
 
@@ -1467,33 +1641,18 @@ async function toggleNotify(value) {
     margin-bottom: 14px !important;
   }
 
-  /* 行宽占满卡片；标签与操作区按内容分配，避免固定列把按钮挤出可视区 */
-  /* 第三方绑定：按钮完整显示，长账号可换行 */
+  /* 第三方绑定：账号名省略、操作保持单行右对齐，不把按钮挤出可视区 */
   .box .container .item.oauth-item {
-    .provider-label {
-      min-width: 0;
-
-      span {
-        overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
-      }
-    }
-
-    .binding-actions {
-      justify-content: flex-end !important;
-      flex-wrap: wrap;
-      overflow: visible !important;
-      white-space: normal !important;
+    .binding-side {
+      gap: 6px;
 
       .el-button {
         margin-left: 0 !important;
       }
     }
 
-    .bound-account {
-      white-space: normal;
-      overflow-wrap: anywhere;
+    .binding-hint {
+      padding-left: 0;
     }
   }
 
@@ -1518,6 +1677,27 @@ async function toggleNotify(value) {
 
   .language .language-select {
     width: 100% !important;
+  }
+}
+</style>
+
+<style>
+/* redesign.css 把设置页每个 .item 固定成 160px + 1fr 并带 !important，
+   第三方绑定需要「主信息自适应 + 右侧操作按内容取宽」，这里用更长的选择器覆盖。 */
+html[data-theme] .layout-v2 .main-view.box > .container .item.oauth-item.oauth-row {
+  grid-template-columns: minmax(0, 1fr) auto !important;
+  gap: 12px !important;
+}
+
+/* 窄屏：主信息与操作分行，避免长账号/多操作把平台名挤成省略号 */
+@media (max-width: 767px) {
+  html[data-theme] .layout-v2 .main-view.box > .container .item.oauth-item.oauth-row {
+    grid-template-columns: minmax(0, 1fr) !important;
+    gap: 6px !important;
+  }
+
+  html[data-theme] .layout-v2 .main-view.box > .container .item.oauth-item.oauth-row .binding-side {
+    justify-content: flex-end;
   }
 }
 </style>

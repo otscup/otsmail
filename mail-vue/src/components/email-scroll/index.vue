@@ -41,9 +41,13 @@
       </div>
 
       <div class="header-right">
+        <div v-if="enableThreading" class="view-toggle" role="group">
+          <button type="button" :class="{ active: !threadMode }" @click="setThreadMode(false)">{{ t('mailView') }}</button>
+          <button type="button" :class="{ active: threadMode }" @click="setThreadMode(true)">{{ t('threadView') }}</button>
+        </div>
         <button v-if="props.type === 'deleted'" type="button" class="icon clear-trash" :title="t('clearDeleted')" @click="clearDeleted"><Icon icon="mdi:delete-sweep-outline" width="17" height="17"/></button>
         <button type="button" class="icon reload" :class="{ spinning: loading }" :title="t('refresh')" @click="refresh"><Icon icon="ion:reload" width="15" height="15"/></button>
-        <div class="mail-pager" v-if="total > pageSize">
+        <div class="mail-pager" v-if="!threadMode && total > pageSize">
           <button type="button" class="pager-btn" :disabled="page <= 1" :title="t('prevPage')" @click="goPage(-1)">‹</button>
           <span class="pager-num">{{ page }} / {{ pageCount }}</span>
           <button type="button" class="pager-btn" :disabled="page >= pageCount" :title="t('nextPage')" @click="goPage(1)">›</button>
@@ -130,6 +134,7 @@
                         </slot>
                       </span>
                       <span class="row-markers">
+                        <span v-if="item.threadCount > 1" class="thread-badge" :title="t('threadMessages', {count: item.threadCount})">{{ item.threadCount }}</span>
                         <Icon v-if="item.isStar" class="row-star" icon="fluent-color:star-16" width="14" height="14"/>
                         <span v-if="statusTag(item)" class="mail-status-tag" :class="'st-' + item.status">{{ statusTag(item) }}</span>
                         <span v-if="categoryLabel(item.spam ? 'spam' : item.category)" class="mail-category-tag" :class="'cat-' + (item.spam ? 'spam' : item.category)">{{ categoryLabel(item.spam ? 'spam' : item.category) }}</span>
@@ -161,6 +166,9 @@
             <div class="noLoading" v-else-if="item.expand === 'noMoreData'">
               <div>{{ $t('noMoreData') }}</div>
             </div>
+            <div class="noLoading prefetch-error" v-else-if="item.expand === 'prefetchError'" @click="retryPrefetch">
+              <div>{{ $t('prefetchFailed') }}</div>
+            </div>
           </template>
         </UseVirtualList>
       <skeletonBlock v-if="firstLoad && showFirstLoading"
@@ -177,6 +185,21 @@
                        :showStatus="showStatus"
                        :showUserInfo="showUserInfo"
                        :type="type"/>
+      <div class="empty" v-if="loadError && emailList.length === 0 && !loading">
+        <div class="list-empty">
+          <span class="list-empty-mark"><Icon icon="mdi:alert-circle-outline" width="24" height="24"/></span>
+          <b>{{ $t('loadFailed') }}</b>
+          <button type="button" @click="refresh">{{ $t('retry') }}</button>
+        </div>
+      </div>
+      <div class="empty" v-if="threadMode && emailList.length === 0 && !loading">
+        <div class="list-empty">
+          <span class="list-empty-mark"><Icon icon="mdi:forum-outline" width="24" height="24"/></span>
+          <b>{{ $t('noMessagesFound') }}</b>
+          <p>{{ $t('threadBackfillingHint') }}</p>
+          <button type="button" @click="setThreadMode(false)">{{ $t('mailView') }}</button>
+        </div>
+      </div>
       <div class="empty" v-if="noLoading && emailList.length === 0 && !loading">
         <div class="list-empty">
           <span class="list-empty-mark"><Icon icon="mdi:email-open-outline" width="24" height="24"/></span>
@@ -407,6 +430,15 @@ const props = defineProps({
   showCategories: {
     type: Boolean,
     default: false
+  },
+  // 会话视图：默认关闭，保持现有「按邮件」行为
+  enableThreading: {
+    type: Boolean,
+    default: false
+  },
+  getThreadList: {
+    type: Function,
+    default: null
   }
 })
 
@@ -428,6 +460,15 @@ const expandList = reactive([])
 const total = ref(0);
 const pageSize = 50;
 const page = ref(1);
+// 会话 / 按邮件切换，默认保持按邮件
+const threadMode = ref(false)
+// 已加载到第几页（仅用于底部预取，分页器仍以 page 为基准）
+const loadedPage = ref(1)
+let prefetchLock = false
+let prefetchFailedAt = 0
+let listGeneration = 0
+const prefetchError = ref(false)
+const loadError = ref(false)
 const pageCount = computed(() => Math.max(1, Math.ceil(total.value / pageSize)));
 const checkAll = ref(false);
 const isIndeterminate = ref(false);
@@ -608,7 +649,8 @@ defineExpose({
   noLoading,
   total,
   activeCategory,
-  loadCategoryCounts
+  loadCategoryCounts,
+  threadMode
 })
 
 onActivated(() => {
@@ -649,6 +691,7 @@ onUnmounted(() => {
   clearInterval(timer)
   clearTimeout(realtimeTimer)
   window.removeEventListener('otsmail:email', onRealtimeEmail);
+  window.removeEventListener('resize', onWindowResize)
   if (offlineHandlers) {
     window.removeEventListener('online', offlineHandlers.onOnline)
     window.removeEventListener('offline', offlineHandlers.onOffline)
@@ -659,12 +702,14 @@ onUnmounted(() => {
 getEmailList()
 loadCategoryCounts()
 
-window.onresize = () => {
+function onWindowResize() {
   isMobile.value = innerWidth < 1367
 }
+window.addEventListener('resize', onWindowResize)
 
 function onScroll(e) {
   scrollTop = e.target.scrollTop;
+  maybePrefetchNextPage(e.target)
 }
 
 const { arrivedState } = useScroll(scrollbarRef, {
@@ -716,6 +761,16 @@ watch(noLoading, (isNoLoading) => {
   } else {
     const index = expandList.findIndex(item => item.expand === 'noMoreData')
     expandList.splice(index, 1);
+  }
+})
+
+// 预取失败时在列表底部放一个可点击重试行，避免空白且不自动重复请求
+watch(prefetchError, (failed) => {
+  const index = expandList.findIndex(item => item.expand === 'prefetchError')
+  if (failed && index === -1) {
+    expandList.push({emailId: 0, expand: 'prefetchError'})
+  } else if (!failed && index > -1) {
+    expandList.splice(index, 1)
   }
 })
 
@@ -1215,6 +1270,31 @@ function jumpDetails(email) {
 }
 
 
+// 必须用函数声明（会被提升）：setup 阶段末尾会立即调用 getEmailList()，
+// 那里依赖 isThreadMode；写成 const 箭头函数会触发 TDZ，整个列表组件初始化失败。
+function isThreadMode() {
+  return props.enableThreading && threadMode.value
+}
+
+function normalizeThreadRows(rows) {
+  return (rows || []).map(item => ({
+    ...item,
+    // 会话行的未读状态由会话内未读数决定
+    unread: Number(item.unreadCount) > 0 ? EmailUnreadEnum.UNREAD : EmailUnreadEnum.READ,
+    threadCount: Number(item.threadCount) || 1,
+    checked: false
+  }))
+}
+
+function setThreadMode(value) {
+  if (!props.enableThreading || threadMode.value === value) return
+  threadMode.value = value
+  page.value = 1
+  loadedPage.value = 1
+  prefetchError.value = false
+  refreshList()
+}
+
 function getEmailList() {
 
   if (reqLock) return;
@@ -1222,11 +1302,31 @@ function getEmailList() {
   reqLock = true
   loading.value = true
   firstLoad.value = true
+  loadError.value = false
   scrollTop = 0
+  listGeneration += 1
 
-  props.getEmailList(0, queryParam.size, activeCategory.value === 'all' ? undefined : activeCategory.value, page.value).then(async data => {
+  // 固定本次请求的模式，避免请求途中切换「按邮件/按会话」把结果归一化错
+  const threadAtStart = isThreadMode()
+  // 同时固定分类/页码/账号：请求在途时用户切换分类或翻页会被 reqLock 丢掉，
+  // 必须在 finally 里补拉一次，否则标签已换、列表还是旧分类的数据。
+  const categoryAtStart = activeCategory.value
+  const pageAtStart = page.value
+  const accountAtStart = accountStore.currentAccountId
+  const loader = threadAtStart ? props.getThreadList : props.getEmailList
+  if (!loader) {
+    loading.value = false
     firstLoad.value = false
-    const list = (data.list || []).map(item => ({...item, checked: false}))
+    reqLock = false
+    return
+  }
+
+  loader(0, queryParam.size, activeCategory.value === 'all' ? undefined : activeCategory.value, page.value).then(async data => {
+    firstLoad.value = false
+    loadError.value = false
+    const list = threadAtStart
+        ? normalizeThreadRows(data.list)
+        : (data.list || []).map(item => ({...item, checked: false}))
 
     latestEmail.value = data.latestEmail
     emailList.length = 0
@@ -1234,23 +1334,105 @@ function getEmailList() {
     emailList.push(...list)
     loadCategoryCounts()
 
-    total.value = Number(data.total) || 0
+    total.value = threadAtStart
+        ? (page.value - 1) * pageSize + list.length + (data.hasMore ? 1 : 0)
+        : (Number(data.total) || 0)
+    prefetchError.value = false
     if (page.value > pageCount.value) {
       page.value = pageCount.value
     }
-    nextTick(() => scrollbarRef.value?.setScrollTop(0))
+    loadedPage.value = page.value
+    nextTick(() => {
+      scrollbarRef.value?.setScrollTop(0)
+      updateHasScrollbar()
+    })
     noLoading.value = false
     followLoading.value = false
+  }).catch(() => {
+    // 首屏失败必须复位骨架屏，并给出可点击的重试入口
+    firstLoad.value = false
+    loadError.value = true
   }).finally(() => {
     loading.value = false
     reqLock = false
+    // 请求期间用户切换了模式/分类/页码/账号：按最新状态重新拉一次
+    if (threadAtStart !== isThreadMode()
+        || categoryAtStart !== activeCategory.value
+        || pageAtStart !== page.value
+        || accountAtStart !== accountStore.currentAccountId) {
+      refreshList()
+    } else {
+      // 列表不足一屏时不会触发 scroll，主动判断一次
+      nextTick(() => maybePrefetchNextPage(scrollbarRef.value?.wrapRef))
+    }
   })
+}
+
+function maybePrefetchNextPage(el) {
+  if (!el || loading.value || reqLock || prefetchLock) return
+  if (!props.getEmailList && !props.getThreadList) return
+  if (el.scrollTop + el.clientHeight < el.scrollHeight - 600) return
+  if (loadedPage.value >= pageCount.value) return
+  if (Date.now() - prefetchFailedAt < 5000) return
+  loadNextPage()
+}
+
+async function loadNextPage() {
+  if (prefetchLock || loading.value) return
+  const threadAtStart = isThreadMode()
+  const generation = listGeneration
+  const loader = threadAtStart ? props.getThreadList : props.getEmailList
+  if (!loader) return
+  const target = loadedPage.value + 1
+  if (target > pageCount.value) return
+
+  prefetchLock = true
+  try {
+    const data = await loader(0, queryParam.size, activeCategory.value === 'all' ? undefined : activeCategory.value, target)
+    // 请求期间切换了模式/账号/页码，丢弃这一页
+    if (generation !== listGeneration || target !== loadedPage.value + 1 || threadAtStart !== isThreadMode()) return
+    const incoming = threadAtStart
+        ? normalizeThreadRows(data.list)
+        : (data.list || []).map(item => ({...item, checked: false}))
+    const keyOf = item => threadAtStart ? item.threadKey : item.emailId
+    const seen = new Set(emailList.map(keyOf))
+    const fresh = incoming.filter(item => !seen.has(keyOf(item)))
+
+    handleList(fresh)
+    emailList.push(...fresh)
+    loadedPage.value = target
+    if (threadAtStart) {
+      // 会话接口用 hasMore 判断，不跑 COUNT(*)
+      total.value = (target - 1) * pageSize + incoming.length + (data.hasMore ? 1 : 0)
+    } else if (data.total != null) {
+      total.value = Number(data.total) || total.value
+    }
+    prefetchFailedAt = 0
+    prefetchError.value = false
+    nextTick(() => {
+      updateHasScrollbar()
+      maybePrefetchNextPage(scrollbarRef.value?.wrapRef)
+    })
+  } catch (e) {
+    // 记录冷却时间，靠底部重试行让用户手动重试，不做自动循环请求
+    prefetchFailedAt = Date.now()
+    prefetchError.value = true
+  } finally {
+    prefetchLock = false
+  }
+}
+
+function retryPrefetch() {
+  prefetchError.value = false
+  prefetchFailedAt = 0
+  loadNextPage()
 }
 
 function goPage(delta) {
   const next = page.value + delta
   if (next < 1 || next > pageCount.value) return
   page.value = next
+  loadedPage.value = next
   refreshList()
 }
 
@@ -2210,6 +2392,56 @@ html[data-theme="dark"] .offline-banner button { background: transparent; color:
   border-radius: 8px; padding: 7px 14px; font-size: 11.5px; font-weight: 650; cursor: pointer;
 }
 .list-empty button:hover { border-color: var(--rd-accent); color: var(--rd-accent); }
+
+/* 会话 / 按邮件切换 */
+.view-toggle {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px;
+  border-radius: 8px;
+  background: var(--rd-fill, rgba(120, 128, 145, .1));
+}
+.view-toggle button {
+  border: 0;
+  background: transparent;
+  color: var(--rd-muted, var(--label-3));
+  font-size: 11px;
+  line-height: 16px;
+  font-weight: 650;
+  padding: 3px 8px;
+  border-radius: 6px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background .15s ease, color .15s ease;
+}
+.view-toggle button.active {
+  background: var(--rd-panel, #fff);
+  color: var(--rd-text, var(--label));
+  box-shadow: 0 1px 2px rgba(16, 24, 40, .08);
+}
+:deep(.email-row .thread-badge) {
+  flex: 0 0 auto;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: 8px;
+  font-size: 10px;
+  line-height: 16px;
+  text-align: center;
+  font-weight: 700;
+  color: var(--rd-muted, var(--label-3));
+  background: var(--rd-fill, rgba(120, 128, 145, .12));
+}
+:deep(.email-row.is-unread .thread-badge) {
+  color: var(--rd-accent, #0a84ff);
+  background: var(--rd-accent-weak, rgba(10, 132, 255, .12));
+}
+.prefetch-error {
+  cursor: pointer;
+}
+.prefetch-error:hover div {
+  color: var(--rd-accent);
+}
 
 </style>
 
