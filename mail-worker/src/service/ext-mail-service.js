@@ -220,13 +220,22 @@ export async function archive(c, userId, body = {}) {
 async function storeAttachments(c, userId, extId, mailId, messageId, payload) {
 	const hash = await sha16(`${extId}:${messageId}`);
 	const existing = await c.env.db.prepare(
-		`SELECT att_id, filename, r2_key FROM ext_att WHERE mail_id = ? AND user_id = ?`
+		`SELECT att_id, filename, r2_key FROM ext_att WHERE mail_id = ? AND user_id = ? ORDER BY att_id`
 	).bind(mailId, userId).all();
-	const byName = new Map((existing.results || []).map(row => [row.filename, row]));
+	// 同一封信里可能出现同名附件，按「文件名 -> 行队列」配对，避免第二个同名附件覆盖第一个
+	const byName = new Map();
+	for (const row of existing.results || []) {
+		if (!byName.has(row.filename)) byName.set(row.filename, []);
+		byName.get(row.filename).push(row);
+	}
+	const usedByIndex = new Map();
 	let stored = 0;
 	for (let i = 0; i < payload.length; i++) {
 		const att = payload[i];
-		const prev = byName.get(att.filename);
+		const rows = byName.get(att.filename) || [];
+		const index = usedByIndex.get(att.filename) || 0;
+		usedByIndex.set(att.filename, index + 1);
+		const prev = rows[index];
 		if (prev && prev.r2_key) continue;
 		let key = '';
 		if (att.stored) {

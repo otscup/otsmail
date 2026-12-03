@@ -13,6 +13,27 @@ describe('mail security metadata', () => {
 		expect(parseAuthResults([])).toEqual({ spf: '', dmarc: '' });
 	});
 
+	it('只读第一个 Authentication-Results，忽略后续同名头', () => {
+		const result = parseAuthResults([
+			{ key: 'Authentication-Results', value: 'mx.cloudflare.net; spf=pass; dkim=pass; dmarc=pass' },
+			{ key: 'Authentication-Results', value: 'evil.example; spf=fail; dmarc=fail' }
+		]);
+		expect(result).toEqual({ spf: 'pass', dmarc: 'pass' });
+	});
+
+	it('第一个头没有通过结果时不会到后续头里找', () => {
+		expect(parseAuthResults([
+			{ key: 'Authentication-Results', value: 'mx.cloudflare.net; spf=none; dmarc=none' },
+			{ key: 'Authentication-Results', value: 'mx.cloudflare.net; spf=pass; dmarc=pass' }
+		])).toEqual({ spf: 'none', dmarc: 'none' });
+	});
+
+	it('忽略 ARC-Authentication-Results', () => {
+		expect(parseAuthResults([
+			{ key: 'ARC-Authentication-Results', value: 'i=1; mx.cloudflare.net; spf=pass; dmarc=pass' }
+		])).toEqual({ spf: '', dmarc: '' });
+	});
+
 	it('extracts a keyword-adjacent code', () => {
 		expect(extractOtp({ subject: '登录验证', text: '您的验证码是 483920，10 分钟内有效' }).code).toBe('483920');
 	});

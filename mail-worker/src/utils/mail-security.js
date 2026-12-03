@@ -1,9 +1,20 @@
 // 入站邮件安全标记与验证码/验证链接提取。只做保守规则，不调用 AI。
+
+/**
+ * 从原始邮件头里读 SPF/DMARC。
+ *
+ * Cloudflare Email Routing 作为接收 MX 时，会在调用 Worker 前前置一条
+ * `Authentication-Results: mx.cloudflare.net; ...`；发件人同样可以在邮件里自带同名头。
+ * 官方文档要求按原始顺序只读第一个 Authentication-Results 字段，不要合并后续字段
+ * （合并后无法区分哪一段是 Cloudflare 写入的，发件人可借此伪造 spf/dmarc=pass）。
+ *
+ * 依赖：MIME 解析器（postal-mime）保留邮件头的原始顺序，且 Cloudflare 前置行为不变。
+ * 若将来换成自建 MX 或其它转发链路，需要重新评估这里的信任来源。
+ */
 export function parseAuthResults(headers = []) {
-	const values = (Array.isArray(headers) ? headers : [])
-		.filter(item => /^(authentication-results|arc-authentication-results)$/i.test(item?.key || ''))
-		.map(item => String(item.value || ''));
-	const raw = values.join('; ');
+	const first = (Array.isArray(headers) ? headers : [])
+		.find(item => /^authentication-results$/i.test(item?.key || ''));
+	const raw = String(first?.value || '');
 	const pick = name => {
 		const match = raw.match(new RegExp(`\\b${name}\\s*=\\s*([a-z]+)`, 'i'));
 		return match ? match[1].toLowerCase() : '';

@@ -35,6 +35,8 @@ const exclude = [
 	'/version',
 	'/proxy/image',
 	'/proxy/css',
+	'/s',
+	'/pick',
 	'/.well-known'
 ];
 
@@ -119,7 +121,7 @@ const premKey = {
 	'reg-key:add': ['/regKey/add'],
 	'reg-key:query': ['/regKey/list','/regKey/history'],
 	'reg-key:delete': ['/regKey/delete','/regKey/clearNotUse'],
-	'ai:use': ['/ai/reply', '/ai/summary', '/ai/polish', '/ai/classify', '/ai/command'],
+	'ai:use': ['/ai/reply', '/ai/summary', '/ai/polish', '/ai/classify', '/ai/command', '/ai/agent', '/ai/skills', '/ai/memory', '/ai/schedules', '/ai/reports', '/ai/mcp'],
 };
 
 app.use('*', async (c, next) => {

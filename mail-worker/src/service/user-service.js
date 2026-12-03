@@ -435,6 +435,15 @@ const userService = {
 		return !limit || (result?.meta?.changes || 0) > 0;
 	},
 
+	// 投递失败时退回 incrUserSendCount 预占的配额，保证不会把「没发出去」的邮件算进额度
+	async decrUserSendCount(c, quantity, userId) {
+		const amount = Math.max(0, Number(quantity) || 0);
+		if (!amount) return;
+		await orm(c).update(user).set({
+			sendCount: sql`MAX(COALESCE(${user.sendCount}, 0) - ${amount}, 0)`
+		}).where(eq(user.userId, userId)).run();
+	},
+
 	async updateAllUserType(c, type, curType) {
 		await orm(c)
 			.update(user)
@@ -572,7 +581,7 @@ const userService = {
 			cacheControl: 'max-age=2592000',
 			contentDisposition: 'inline'
 		});
-		const url = await attService.signKey(c, key, c.get('userId'));
+		const url = await attService.signKey(c, key, c.get('user')?.userId);
 		return { key, url };
 	},
 

@@ -27,7 +27,7 @@ import mailRuleService from './mail-rule-service';
 import fcmService from './fcm-service';
 import sendRouterService from './send-router-service';
 import senderProviderConfig from './sender-provider-config';
-
+import * as threadService from './thread-service';
 const BULK_CHUNK = 50;
 const MAX_HTML_BYTES = 1_200_000;
 const MAX_TEXT_BYTES = 200_000;
@@ -37,6 +37,13 @@ function chunks(list, size = BULK_CHUNK) {
 	const result = [];
 	for (let i = 0; i < list.length; i += size) result.push(list.slice(i, i + size));
 	return result;
+}
+
+// read/unread 内部按数组处理邮件 ID；调用方传字符串（单个或逗号分隔）时在这里统一转数组，
+// 避免类型不对被 guard 静默跳过（MCP mark_read 曾因此调了接口却没标已读）。
+function normalizeEmailIds(value) {
+	const list = Array.isArray(value) ? value : String(value ?? '').split(',');
+	return list.map(item => Number(String(item).trim())).filter(id => Number.isInteger(id) && id > 0);
 }
 
 function utf8Size(value) {
@@ -143,6 +150,7 @@ const emailService = {
 				inReplyTo: email.inReplyTo,
 				relation: email.relation,
 				messageId: email.messageId,
+				threadKey: email.threadKey,
 				type: email.type,
 				status: email.status,
 				resendEmailId: email.resendEmailId,
@@ -268,11 +276,12 @@ const emailService = {
 	},
 
 	async delete(c, params, userId) {
-		const { emailIds } = params;
+		const { emailIds, forceSoftDelete } = params;
 		const emailIdList = emailIds.split(',').map(Number);
 		const { syncDelete } = await settingService.query(c);
 
-		if (syncDelete === settingConst.syncDelete.OPEN) {
+		// forceSoftDelete：MCP 等自动化通道强制软删，忽略 syncDelete 的物理删除设置
+		if (syncDelete === settingConst.syncDelete.OPEN && !forceSoftDelete) {
 			const ownedIds = [];
 			for (const chunk of chunks([...new Set(emailIdList)])) {
 				const owned = await orm(c).select({ emailId: email.emailId }).from(email)
@@ -287,11 +296,25 @@ const emailService = {
 		}
 
 		for (const chunk of chunks([...new Set(emailIdList)])) {
+			const rows = await orm(c).select({
+				emailId: email.emailId,
+				userId: email.userId,
+				threadKey: email.threadKey,
+				type: email.type,
+				isDel: email.isDel,
+				spam: email.spam,
+				unread: email.unread
+			}).from(email)
+				.where(and(eq(email.userId, userId), inArray(email.emailId, chunk)))
+				.all();
 			await orm(c).update(email).set({ isDel: isDel.DELETE }).where(
 				and(
 					eq(email.userId, userId),
 					inArray(email.emailId, chunk)))
 				.run();
+			for (const row of rows) {
+				await threadService.removeFromThread(c, row);
+			}
 		}
 		await this.bumpTotalCache(c, userId);
 	},
@@ -303,6 +326,7 @@ const emailService = {
 			'<p style="margin:16px 0;color:#667085;font-size:12px">[正文过长，已截断；原始邮件超过系统存储上限]</p>');
 		params.text = truncateUtf8(params.text, MAX_TEXT_BYTES,
 			'\n\n[正文过长，已截断；原始邮件超过系统存储上限]');
+		params.threadKey = await threadService.resolveThreadKey(c, params, params.userId);
 		const row = await orm(c).insert(email).values({ ...params }).returning().get();
 		await this.bumpTotalCache(c, params.userId);
 		return row;
@@ -452,37 +476,62 @@ const emailService = {
 		if (attachments?.length > 10) throw new BizError(t('attLimit'));
 		if (utf8Size(html) > MAX_SEND_HTML_BYTES) throw new BizError(t('contentTooLarge'));
 
+		// 配额先占后发：条件自增放在投递之前，避免并发请求都通过预检后各发一封造成超发。
+		// 投递失败时退回本次占额；网络超时等「可能已投递」的情况保守保留占额。
+		let quotaReserved = 0;
+		if (roleRow.sendCount && roleRow.sendType !== 'internal') {
+			const increased = await userService.incrUserSendCount(c, recipients.length, userId, roleRow.sendCount);
+			if (!increased) {
+				if (roleRow.sendType === 'day') throw new BizError(t('daySendLack'), 403);
+				if (roleRow.sendType === 'count') throw new BizError(t('totalSendLack'), 403);
+				throw new BizError(t('sendProviderUnavailable'), 403);
+			}
+			quotaReserved = recipients.length;
+		}
+
 		let sendProvider = '';
+		let sendData;
 
-		if (!allInternal) {
+		try {
+			if (!allInternal) {
 
-			if (useCloudflareEmail) {
-				try {
-					sendResult = await this.sendByCloudflareEmail(c, sendParams);
-					sendProvider = 'cloudflare';
-					if (sendResult?.error) {
-						throw new Error(sendResult.error.message || 'Cloudflare Email failed');
+				if (useCloudflareEmail) {
+					try {
+						sendResult = await this.sendByCloudflareEmail(c, sendParams);
+						sendProvider = 'cloudflare';
+						if (sendResult?.error) {
+							throw new Error(sendResult.error.message || 'Cloudflare Email failed');
+						}
+					} catch (e) {
+						// 站外邮件不能因为单一通道故障丢失，Cloudflare 失败时回退到多渠道轮换
+						console.error('Cloudflare Email failed, falling back to providers:', e);
+						const routed = await sendRouterService.send(c, sendParams);
+						sendResult = { data: { id: routed.id } };
+						sendProvider = routed.provider;
 					}
-				} catch (e) {
-					// 站外邮件不能因为单一通道故障丢失，Cloudflare 失败时回退到多渠道轮换
-					console.error('Cloudflare Email failed, falling back to providers:', e);
+				} else {
 					const routed = await sendRouterService.send(c, sendParams);
 					sendResult = { data: { id: routed.id } };
 					sendProvider = routed.provider;
 				}
-			} else {
-				const routed = await sendRouterService.send(c, sendParams);
-				sendResult = { data: { id: routed.id } };
-				sendProvider = routed.provider;
+
 			}
 
-		}
+			const { data, error } = sendResult;
 
-		const { data, error } = sendResult;
-
-
-		if (error) {
-			throw new BizError(error.message);
+			if (error) {
+				throw new BizError(error.message);
+			}
+			sendData = data;
+		} catch (e) {
+			if (quotaReserved) {
+				try {
+					await userService.decrUserSendCount(c, quotaReserved, userId);
+				} catch (rollbackError) {
+					console.warn('send quota rollback failed (non-fatal):', rollbackError?.message);
+				}
+			}
+			throw e;
 		}
 
 		imageDataList = imageDataList.map(item => ({...item, contentId: `<${item.contentId}>`}))
@@ -502,7 +551,7 @@ const emailService = {
 		emailData.status = emailConst.status.SENT;
 		emailData.type = emailConst.type.SEND;
 		emailData.userId = userId;
-		emailData.resendEmailId = data?.id;
+		emailData.resendEmailId = sendData?.id;
 		emailData.sendProvider = sendProvider;
 
 		const recipient = [];
@@ -518,15 +567,25 @@ const emailService = {
 		if (sendType === 'reply') {
 			emailData.inReplyTo = emailRow.messageId;
 			emailData.relation = emailRow.messageId;
-		}
-
-		//如果权限有发送次数增加用户发送次数（条件自增，配额不足时直接拒绝，避免并发超发）
-		if (roleRow.sendCount && roleRow.sendType !== 'internal') {
-			const increased = await userService.incrUserSendCount(c, recipients.length, userId, roleRow.sendCount);
-			if (!increased) {
-				if (roleRow.sendType === 'day') throw new BizError(t('daySendLack'), 403);
-				if (roleRow.sendType === 'count') throw new BizError(t('totalSendLack'), 403);
-			}
+			// 优先复用父邮件的会话键；老邮件还没回填时按父邮件自身邮件头推导同一个根
+			emailData.threadKey = emailRow.threadKey || await threadService.resolveThreadKey(c, {
+				messageId: emailRow.messageId,
+				inReplyTo: emailRow.inReplyTo,
+				relation: emailRow.relation,
+				subject: emailRow.subject || subject,
+				sendEmail: emailRow.sendEmail,
+				toEmail: emailRow.toEmail,
+				recipient: emailRow.recipient,
+				cc: emailRow.cc,
+				createTime: emailRow.createTime
+			}, userId);
+		} else {
+			emailData.threadKey = await threadService.resolveThreadKey(c, {
+				subject,
+				sendEmail: accountRow.email,
+				recipient: emailData.recipient,
+				cc: emailData.cc
+			}, userId);
 		}
 
 		//保存到数据库并返回结果
@@ -752,6 +811,7 @@ const emailService = {
 		for (const emailData of receiveEmailList) {
 
 			const emailRow = await orm(c).insert(email).values(emailData).returning().get();
+			await threadService.addToThread(c, emailRow);
 
 			//设置附件保存
 			for (const attRow of attList) {
@@ -835,6 +895,25 @@ const emailService = {
 		return document.toString();
 	},
 
+	// 硬删除后同步会话汇总：少量行逐条递减；批量删除按会话重算，避免逐封查汇总
+	async syncThreadSummaryAfterDelete(c, rows) {
+		if (!rows || rows.length === 0) return;
+		if (rows.length <= 20) {
+			for (const row of rows) {
+				await threadService.removeFromThread(c, row);
+			}
+			return;
+		}
+		const threads = new Map();
+		for (const row of rows) {
+			if (!threadService.inInboxScope(row) || !row.threadKey) continue;
+			threads.set(`${row.userId}:${row.threadKey}`, { userId: row.userId, threadKey: row.threadKey });
+		}
+		for (const thread of threads.values()) {
+			await threadService.refreshThreadSummary(c, thread.userId, thread.threadKey);
+		}
+	},
+
 	selectById(c, emailId, userId) {
 		const conditions = [eq(email.emailId, emailId), eq(email.isDel, isDel.NORMAL)];
 		// 传 userId 时限定本人：回复只能引用自己的邮件，避免跨账号读取
@@ -881,7 +960,18 @@ const emailService = {
 		await attService.removeByEmailIds(c, ids);
 		await starService.removeByEmailIds(c, ids);
 		for (const chunk of chunks(ids)) {
+			// 先取会话字段，硬删除后按收件箱口径递减汇总
+			const rows = await orm(c).select({
+				emailId: email.emailId,
+				userId: email.userId,
+				threadKey: email.threadKey,
+				type: email.type,
+				isDel: email.isDel,
+				spam: email.spam,
+				unread: email.unread
+			}).from(email).where(inArray(email.emailId, chunk)).all();
 			await orm(c).delete(email).where(inArray(email.emailId, chunk)).run();
+			await this.syncThreadSummaryAfterDelete(c, rows);
 		}
 	},
 
@@ -913,7 +1003,12 @@ const emailService = {
 		const batchSize = 95;
 
 		while (true) {
-			const conditions = [lt(email.createTime, cutoff)];
+			// 只清理收到的邮件；星标是用户「要留着」的显式信号，已发邮件是发件凭证，都不能自动物理删除
+			const conditions = [
+				lt(email.createTime, cutoff),
+				eq(email.type, emailConst.type.RECEIVE),
+				sql`NOT EXISTS (SELECT 1 FROM star s WHERE s.email_id = email.email_id)`
+			];
 			if (excludeUserIds.length) {
 				conditions.push(notInArray(email.userId, excludeUserIds));
 			}
@@ -941,6 +1036,10 @@ const emailService = {
 	async physicsDeleteUserIds(c, userIds) {
 		await attService.removeByUserIds(c, userIds);
 		await orm(c).delete(email).where(inArray(email.userId, userIds)).run();
+		for (const chunk of chunks([...new Set(userIds)])) {
+			await c.env.db.prepare(`DELETE FROM thread_summary WHERE user_id IN (${chunk.map(() => '?').join(',')})`)
+				.bind(...chunk).run();
+		}
 	},
 
 	async retry(c, emailId, userId) {
@@ -1171,25 +1270,37 @@ const emailService = {
 
 			const attList = await attService.selectByEmailIds(c, emailIds);
 
-			for (const emailRow of list) {
+			// 签名是纯 CPU 的 HMAC，逐条 await 会把列表接口延迟拉成「附件数 × 单次签名」；
+			// 这里并行签名，每封邮件的 attList 归属保持不变。
+			await Promise.all(list.map(async emailRow => {
 				const atts = attList.filter(attRow => attRow.emailId === emailRow.emailId);
-				for (const attRow of atts) {
+				await Promise.all(atts.map(async attRow => {
 					attRow.url = await attService.signKey(c, attRow.key, emailRow.userId);
-				}
+				}));
 				emailRow.attList = atts;
-			}
+			}));
 		}
 	},
 
 	async restoreByUserId(c, userId) {
+		const rows = await c.env.db.prepare(`
+			SELECT DISTINCT thread_key AS threadKey FROM email
+			WHERE user_id = ? AND is_del = ? AND type = 0 AND spam = 0 AND thread_key <> ''
+		`).bind(userId, isDel.DELETE).all();
 		await orm(c).update(email).set({ isDel: isDel.NORMAL }).where(eq(email.userId, userId)).run();
+		for (const row of rows.results || []) {
+			await threadService.refreshThreadSummary(c, userId, row.threadKey);
+		}
 	},
 
 	async completeReceive(c, status, emailId) {
-		return await orm(c).update(email).set({
+		const row = await orm(c).update(email).set({
 			isDel: isDel.NORMAL,
 			status: status
 		}).where(eq(email.emailId, emailId)).returning().get();
+		// 收信完成后入会话汇总（被拦截/垃圾邮件不会进入收件箱口径）
+		await threadService.addToThread(c, row);
+		return row;
 	},
 
 	async completeReceiveAll(c) {
@@ -1230,38 +1341,95 @@ const emailService = {
 			return;
 		}
 
-		const emailIdsRow = await orm(c).select({emailId: email.emailId}).from(email).where(conditions.length > 1 ? and(...conditions) : conditions[0]).all();
+		const emailRows = await orm(c).select({
+			emailId: email.emailId,
+			userId: email.userId,
+			threadKey: email.threadKey,
+			type: email.type,
+			isDel: email.isDel,
+			spam: email.spam,
+			unread: email.unread
+		}).from(email).where(conditions.length > 1 ? and(...conditions) : conditions[0]).all();
 
-		const emailIds = emailIdsRow.map(row => row.emailId);
-
-		if (emailIds.length === 0){
+		if (emailRows.length === 0){
 			return;
 		}
+
+		const emailIds = emailRows.map(row => row.emailId);
 
 		await attService.removeByEmailIds(c, emailIds);
 
 		await orm(c).delete(email).where(conditions.length > 1 ? and(...conditions) : conditions[0]).run();
+		await this.syncThreadSummaryAfterDelete(c, emailRows);
 	},
 
 	async physicsDeleteByAccountId(c, accountId) {
+		const rows = await orm(c).select({
+			emailId: email.emailId,
+			userId: email.userId,
+			threadKey: email.threadKey,
+			type: email.type,
+			isDel: email.isDel,
+			spam: email.spam,
+			unread: email.unread
+		}).from(email).where(eq(email.accountId, accountId)).all();
 		await attService.removeByAccountId(c, accountId);
 		await orm(c).delete(email).where(eq(email.accountId, accountId)).run();
+		await this.syncThreadSummaryAfterDelete(c, rows);
 	},
 
 	async read(c, params, userId) {
-			const { emailIds } = params;
-			// 入参不是数组时 inArray 会拿到 undefined，D1 直接 500；空列表本来也没什么可标的
-			if (!Array.isArray(emailIds) || emailIds.length === 0) return;
+			const emailIds = normalizeEmailIds(params?.emailIds);
+			// 空列表本来也没什么可标的
+			if (emailIds.length === 0) return;
+			const deltas = new Map();
 			for (const chunk of chunks([...new Set(emailIds)])) {
+				const rows = await orm(c).select({
+					emailId: email.emailId,
+					userId: email.userId,
+					threadKey: email.threadKey,
+					type: email.type,
+					isDel: email.isDel,
+					spam: email.spam,
+					unread: email.unread
+				}).from(email)
+					.where(and(eq(email.userId, userId), inArray(email.emailId, chunk)))
+					.all();
 				await orm(c).update(email).set({ unread: emailConst.unread.READ }).where(and(eq(email.userId, userId), inArray(email.emailId, chunk))).run();
+				for (const row of rows) {
+					if (!threadService.inInboxScope(row) || Number(row.unread) !== emailConst.unread.UNREAD) continue;
+					deltas.set(row.threadKey, (deltas.get(row.threadKey) || 0) - 1);
+				}
+			}
+			for (const [threadKey, delta] of deltas) {
+				await threadService.changeUnreadCount(c, userId, threadKey, delta);
 			}
 		},
 
 	async unread(c, params, userId) {
-			const { emailIds } = params;
-			if (!Array.isArray(emailIds) || emailIds.length === 0) return;
+			const emailIds = normalizeEmailIds(params?.emailIds);
+			if (emailIds.length === 0) return;
+			const deltas = new Map();
 			for (const chunk of chunks([...new Set(emailIds)])) {
+				const rows = await orm(c).select({
+					emailId: email.emailId,
+					userId: email.userId,
+					threadKey: email.threadKey,
+					type: email.type,
+					isDel: email.isDel,
+					spam: email.spam,
+					unread: email.unread
+				}).from(email)
+					.where(and(eq(email.userId, userId), inArray(email.emailId, chunk)))
+					.all();
 				await orm(c).update(email).set({ unread: emailConst.unread.UNREAD }).where(and(eq(email.userId, userId), inArray(email.emailId, chunk))).run();
+				for (const row of rows) {
+					if (!threadService.inInboxScope(row) || Number(row.unread) !== emailConst.unread.READ) continue;
+					deltas.set(row.threadKey, (deltas.get(row.threadKey) || 0) + 1);
+				}
+			}
+			for (const [threadKey, delta] of deltas) {
+				await threadService.changeUnreadCount(c, userId, threadKey, delta);
 			}
 		},
 
@@ -1273,8 +1441,35 @@ const emailService = {
 			const ids = [...new Set(emailIds.map(Number).filter(Number.isInteger))];
 			if (ids.length === 0) return;
 			for (const chunk of chunks(ids)) {
+				const rows = await orm(c).select({
+					emailId: email.emailId,
+					userId: email.userId,
+					threadKey: email.threadKey,
+					type: email.type,
+					isDel: email.isDel,
+					spam: email.spam,
+					unread: email.unread,
+					subject: email.subject,
+					name: email.name,
+					sendEmail: email.sendEmail,
+					status: email.status,
+					createTime: email.createTime
+				}).from(email)
+					.where(and(eq(email.userId, userId), inArray(email.emailId, chunk)))
+					.all();
 				await orm(c).update(email).set({ category, spam: category === 'spam' ? 1 : 0 })
 					.where(and(eq(email.userId, userId), inArray(email.emailId, chunk))).run();
+				for (const row of rows) {
+					const wasSpam = Number(row.spam) === 1;
+					const willSpam = category === 'spam';
+					if (!wasSpam && willSpam) {
+						await threadService.removeFromThread(c, row);
+					} else if (wasSpam && !willSpam) {
+						await threadService.addToThread(c, { ...row, spam: 0, category });
+					} else {
+						await threadService.updateLatestCategory(c, userId, row.threadKey, row.emailId, category);
+					}
+				}
 			}
 			await this.bumpTotalCache(c, userId);
 		},
@@ -1390,17 +1585,33 @@ const emailService = {
 	},
 
 		async spam(c, params, userId) {
+			const row = await orm(c).select({
+				emailId: email.emailId,
+				userId: email.userId,
+				threadKey: email.threadKey,
+				type: email.type,
+				isDel: email.isDel,
+				spam: email.spam,
+				unread: email.unread
+			}).from(email).where(and(eq(email.userId, userId), eq(email.emailId, Number(params.emailId)))).get();
 			await this.updateOwn(c, params.emailId, userId, { spam: 1 });
+			if (row) await threadService.removeFromThread(c, row);
 			await this.bumpTotalCache(c, userId);
 		},
 
 		async spamCancel(c, params, userId) {
-			await this.updateOwn(c, params.emailId, userId, { spam: 0 });
+			const row = await orm(c).update(email).set({ spam: 0 })
+				.where(and(eq(email.userId, userId), eq(email.emailId, Number(params.emailId))))
+				.returning().get();
+			if (row) await threadService.addToThread(c, row);
 			await this.bumpTotalCache(c, userId);
 		},
 
 		async restore(c, params, userId) {
-			await this.updateOwn(c, params.emailId, userId, { isDel: isDel.NORMAL });
+			const row = await orm(c).update(email).set({ isDel: isDel.NORMAL })
+				.where(and(eq(email.userId, userId), eq(email.emailId, Number(params.emailId))))
+				.returning().get();
+			if (row) await threadService.addToThread(c, row);
 			await this.bumpTotalCache(c, userId);
 		},
 
@@ -1536,6 +1747,41 @@ const emailService = {
 			return true;
 		},
 
+		// 定时发信抢占：D1 单条 UPSERT 原子抢占，同一 key 只有租约过期后才能再次抢到。
+		// task_lease 迁移未执行时退回 KV 读改写（弱保护），至少不会因为迁移缺失而停止发送。
+		async claimScheduled(c, key) {
+			const seconds = 300;
+			if (c.env.db) {
+				try {
+					const now = new Date();
+					const until = new Date(now.getTime() + seconds * 1000).toISOString();
+					const res = await c.env.db.prepare(`
+						INSERT INTO task_lease (lease_key, lease_until) VALUES (?, ?)
+						ON CONFLICT(lease_key) DO UPDATE SET lease_until = excluded.lease_until
+						WHERE task_lease.lease_until < ?
+					`).bind(key, until, now.toISOString()).run();
+					return Number(res?.meta?.changes ?? res?.changes ?? 0) > 0;
+				} catch (e) {
+					console.warn('scheduled claim lease unavailable, fallback to KV', { message: e?.message });
+				}
+			}
+			const claimKey = key + ':sending';
+			if (await c.env.kv.get(claimKey)) return false;
+			await c.env.kv.put(claimKey, '1', { expirationTtl: seconds });
+			return true;
+		},
+
+		async releaseScheduledClaim(c, key) {
+			if (c.env.db) {
+				try {
+					await c.env.db.prepare('DELETE FROM task_lease WHERE lease_key = ?').bind(key).run();
+				} catch (e) {
+					// 忽略：租约到期后自动失效
+				}
+			}
+			await c.env.kv.delete(key + ':sending').catch(() => {});
+		},
+
 		async sendScheduled(c) {
 			if (!c.env.kv) return;
 			let cursor;
@@ -1553,10 +1799,9 @@ const emailService = {
 						continue;
 					}
 					if (!payload.scheduledAt || new Date(payload.scheduledAt).getTime() > Date.now()) continue;
-					// 先抢占再发：cron 可能并发，抢不到说明另一个实例已在处理，跳过避免重复发送。
-					const claimKey = item.name + ':sending';
-					if (await c.env.kv.get(claimKey)) continue;
-					await c.env.kv.put(claimKey, '1', { expirationTtl: 300 });
+					// 先原子抢占再发：cron 可能并发（多实例/重叠触发），KV 的读后写不是原子的，
+					// 用 D1 task_lease 单条 UPSERT 抢占；迁移未执行时退回 KV 弱保护。
+					if (!await this.claimScheduled(c, item.name)) continue;
 					try {
 						await this.send(c, payload, payload.userId);
 						await c.env.kv.delete(item.name);
@@ -1564,7 +1809,7 @@ const emailService = {
 						console.error('scheduled send failed', item.name, error);
 						// 失败保留，下一次 cron 重试；避免网络抖动直接丢信。
 					} finally {
-						await c.env.kv.delete(claimKey).catch(() => {});
+						await this.releaseScheduledClaim(c, item.name);
 					}
 				}
 				cursor = page.list_complete ? undefined : page.cursor;

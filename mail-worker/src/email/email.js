@@ -19,6 +19,7 @@ import {matchFilterRules} from '../utils/filter-rules';
 import { classifyByBuiltinRules } from '../utils/builtin-rules';
 import mailRuleService from '../service/mail-rule-service';
 import { parseAuthResults, extractOtp } from '../utils/mail-security';
+import { handleInboundMail } from '../agent/inbound.js';
 
 export async function email(message, env, ctx) {
 
@@ -133,7 +134,9 @@ export async function email(message, env, ctx) {
 		const auth = parseAuthResults(email.headers);
 		const otp = extractOtp(email);
 		const header = name => (email.headers || []).find(item => String(item.key).toLowerCase() === name)?.value || '';
-		const code = (await aiService.extractCode({ env }, email, { aiCode, aiCodeFilter })) || otp.code;
+		// 本地正则已命中标准格式（紧邻「验证码/verification code」的 4-8 位数字）时不调模型：
+		// 收信是内联热路径，每封都发一次 6k 字正文给 AI 既慢又烧额度；未命中才让 AI 兜底异形格式。
+		const code = otp.code || await aiService.extractCode({ env }, email, { aiCode, aiCodeFilter });
 		// 默认只跑本地规则；只有显式开启自动 AI 才在收信链路里调用模型
 		// 用户过滤器优先于内置规则与 AI/本地分类；垃圾标记仍最高优先。
 		// 注意：AI/本地规则要的是扁平字段，不能直接传 PostalMime 原始对象，
@@ -218,6 +221,12 @@ export async function email(message, env, ctx) {
 		}
 
 		emailRow = await emailService.completeReceive({ env }, account ? emailConst.status.RECEIVE : emailConst.status.NOONE, emailRow.emailId);
+		// 入站 agent：只有「专用地址 + 白名单发件人 + SPF/DMARC 通过」才会建 run，
+		// 校验失败只写审计日志；整个过程异步执行，不阻塞收信。
+		ctx.waitUntil(
+			handleInboundMail({ env, emailRow, parsedEmail: email, auth })
+				.catch(e => console.error('agent inbound failed: ', e))
+		);
 		// Real-time SSE only needs the latest id; the client refreshes counts/list.
 		await env.kv?.put(`email:last:${emailRow.userId}`, String(emailRow.emailId), { expirationTtl: 86400 });
 		if (env.EMAIL_HUB) {
@@ -274,13 +283,16 @@ export async function email(message, env, ctx) {
 					// 判定主信号：message.to 命中 GMAIL_ROUTING_INBOX 即 Google 通道（§4.11 v1.3）
 					const isGoogleSourced = emailRules.isGoogleSourcedEmail(email, env, message.to);
 
-				// N-02 诊断日志（可观测性，不影响业务）：真实样本进来可 tail 到判定依据
+				// N-02 诊断日志：默认关闭（每封信一条日志含发件人明文，属 PII 且按量计费），排障时置 N02_DEBUG=1 打开
 				{
-					const _from = (email && email.from && email.from.address) || '';
-					const _hs = (email && Array.isArray(email.headers)) ? email.headers : [];
-					const _sig = _hs.filter(h => ['x-gm-original-from','x-google-smtp-source','x-google-original-from'].includes((h.key||'').toLowerCase()))
-						.map(h => `${h.key}=${String(h.value||'').slice(0,60)}`).join(' | ');
-					console.log(`[N-02] to=${message.to} from=${_from} flag=${env && env.SKIP_FORWARD_GMAIL_FORWARDED} toEmailRouting=${(env && env.GMAIL_ROUTING_INBOX)||'gmail@example.com'} isGoogleSourced=${isGoogleSourced} sig=[${_sig}]`);
+					const n02Debug = String(env && env.N02_DEBUG || '').toLowerCase();
+					if (n02Debug === '1' || n02Debug === 'true') {
+						const _from = (email && email.from && email.from.address) || '';
+						const _hs = (email && Array.isArray(email.headers)) ? email.headers : [];
+						const _sig = _hs.filter(h => ['x-gm-original-from','x-google-smtp-source','x-google-original-from'].includes((h.key||'').toLowerCase()))
+							.map(h => `${h.key}=${String(h.value||'').slice(0,60)}`).join(' | ');
+						console.log(`[N-02] to=${message.to} from=${_from} flag=${env && env.SKIP_FORWARD_GMAIL_FORWARDED} toEmailRouting=${(env && env.GMAIL_ROUTING_INBOX)||'gmail@example.com'} isGoogleSourced=${isGoogleSourced} sig=[${_sig}]`);
+					}
 				}
 
 				if (forwardStatus === settingConst.forwardStatus.OPEN && forwardEmail && !isGoogleSourced) {
