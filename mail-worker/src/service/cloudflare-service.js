@@ -23,28 +23,6 @@ const D1_QUERY = `query($accountTag: String!, $start: Date!, $end: Date!) {
 	}
 }`;
 
-const WORKERS_DAY_QUERY = `query($accountTag: String!, $start: Time!, $end: Time!) {
-	viewer {
-		accounts(filter: { accountTag: $accountTag }) {
-			workersInvocationsAdaptive(limit: 1000, filter: { datetime_geq: $start, datetime_leq: $end }) {
-				sum { requests errors }
-				dimensions { scriptName }
-			}
-		}
-	}
-}`;
-
-const D1_DAY_QUERY = `query($accountTag: String!, $start: Date!, $end: Date!) {
-	viewer {
-		accounts(filter: { accountTag: $accountTag }) {
-			d1QueriesAdaptiveGroups(limit: 1000, filter: { date_geq: $start, date_leq: $end }) {
-				sum { rowsRead rowsWritten }
-				dimensions { databaseId }
-			}
-		}
-	}
-}`;
-
 const DO_QUERY = `query($accountTag: String!, $start: Date!, $end: Date!) {
 	viewer {
 		accounts(filter: { accountTag: $accountTag }) {
@@ -319,11 +297,12 @@ const cloudflareService = {
 			data.otsmail = data.apps.find(app => app.otsmail) || null;
 			data.othersRequests = data.totalRequests - (data.otsmail?.requests || 0);
 		} catch (error) {
-			return { configured: true, error: `Workers Analytics: ${error.message}` };
+			// 单个数据集失败不影响其余五项：记录错误后继续，返回部分数据 + workersError
+			data.workersError = error.message;
 		}
 
 		try {
-			const today = await graphql(token, WORKERS_DAY_QUERY, {
+			const today = await graphql(token, WORKERS_QUERY, {
 				accountTag: accountId, start: dayStartTime, end: endTime
 			});
 			const rows = today.workersInvocationsAdaptive || [];
@@ -353,7 +332,7 @@ const cloudflareService = {
 		}
 
 		try {
-			const today = await graphql(token, D1_DAY_QUERY, {
+			const today = await graphql(token, D1_QUERY, {
 				accountTag: accountId, start: dayStartDate, end: endDate
 			});
 			data.d1Today = aggregateD1(today.d1QueriesAdaptiveGroups, d1Names);
@@ -463,7 +442,11 @@ const cloudflareService = {
 			data.r2Error = error.message;
 		}
 
-		await c.env.kv?.put(cacheKey, JSON.stringify(data), { expirationTtl: CACHE_TTL });
+		// 部分数据集失败的结果不进缓存，否则错误状态会被冻结 5 分钟
+		const partial = Boolean(data.workersError || data.d1Error || data.doError || data.kvError || data.r2Error);
+		if (!partial) {
+			await c.env.kv?.put(cacheKey, JSON.stringify(data), { expirationTtl: CACHE_TTL });
+		}
 		return data;
 	}
 };

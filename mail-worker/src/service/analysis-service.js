@@ -134,33 +134,39 @@ const analysisService = {
 	},
 
 	async usage(c) {
-		const row = await c.env.db.prepare(`SELECT
-			(SELECT COUNT(*) FROM user) AS users,
-			(SELECT COUNT(*) FROM account) AS accounts,
-			(SELECT COUNT(*) FROM email) AS emails,
-			(SELECT COUNT(*) FROM email WHERE type = 0) AS receivedTotal,
-			(SELECT COUNT(*) FROM email WHERE type = 1) AS sentTotal,
-			(SELECT COUNT(*) FROM attachments) AS attachments,
-			(SELECT COALESCE(SUM(size), 0) FROM attachments) AS attachmentBytes,
-			(SELECT COUNT(*) FROM email WHERE type = 0 AND status != 2 AND create_time >= datetime('now','-1 day')) AS received24h,
-			(SELECT COUNT(*) FROM email WHERE type = 1 AND status != 2 AND create_time >= datetime('now','-1 day')) AS sent24h,
-			(SELECT COUNT(*) FROM email WHERE type = 1 AND status IN (3,8)) AS failed
-		`).first();
-		const users = Number(row?.users || 0);
-		const accounts = Number(row?.accounts || 0);
-		const emails = Number(row?.emails || 0);
-		const attachments = Number(row?.attachments || 0);
+		// 之前一条 SQL 里 10 个子查询各扫一遍 email/attachments；这里合并成 4 条语句：
+		// email 只扫一次（条件 SUM 同时算累计与近 24 小时），attachments 扫一次，user/account 各一次小表。
+		// 注意：email_count 触发器表只覆盖「收件箱/已发/已删除/垃圾」四类，无法还原「全部邮件行数」，
+		// 所以累计口径仍以 email 表为准，只是不再重复扫描。
+		const [emailRow, attRow, userRow, accountRow] = await Promise.all([
+			c.env.db.prepare(`SELECT
+				COUNT(*) AS emails,
+				COALESCE(SUM(CASE WHEN type = 0 THEN 1 ELSE 0 END), 0) AS receivedTotal,
+				COALESCE(SUM(CASE WHEN type = 1 THEN 1 ELSE 0 END), 0) AS sentTotal,
+				COALESCE(SUM(CASE WHEN type = 0 AND create_time >= datetime('now','-1 day') THEN 1 ELSE 0 END), 0) AS received24h,
+				COALESCE(SUM(CASE WHEN type = 1 AND create_time >= datetime('now','-1 day') THEN 1 ELSE 0 END), 0) AS sent24h,
+				COALESCE(SUM(CASE WHEN type = 1 AND status IN (3,8) THEN 1 ELSE 0 END), 0) AS failed
+			FROM email`).first(),
+			c.env.db.prepare(`SELECT COUNT(*) AS attachments, COALESCE(SUM(size), 0) AS attachmentBytes FROM attachments`).first(),
+			c.env.db.prepare(`SELECT COUNT(*) AS total FROM user`).first(),
+			c.env.db.prepare(`SELECT COUNT(*) AS total FROM account`).first()
+		]);
+		const users = Number(userRow?.total || 0);
+		const accounts = Number(accountRow?.total || 0);
+		const emails = Number(emailRow?.emails || 0);
+		const attachments = Number(attRow?.attachments || 0);
 		return {
 			users,
 			accounts,
 			emails,
-			receivedTotal: Number(row?.receivedTotal || 0),
-			sentTotal: Number(row?.sentTotal || 0),
+			receivedTotal: Number(emailRow?.receivedTotal || 0),
+			sentTotal: Number(emailRow?.sentTotal || 0),
 			attachments,
-			attachmentBytes: Number(row?.attachmentBytes || 0),
-			received24h: Number(row?.received24h || 0),
-			sent24h: Number(row?.sent24h || 0),
-			failed: Number(row?.failed || 0),
+			attachmentBytes: Number(attRow?.attachmentBytes || 0),
+			// 近 24 小时按「发出/收到」统计，不再排除 DELIVERED(2)，否则确认送达的信会从发件数里掉出去
+			received24h: Number(emailRow?.received24h || 0),
+			sent24h: Number(emailRow?.sent24h || 0),
+			failed: Number(emailRow?.failed || 0),
 			d1Rows: users + accounts + emails + attachments,
 			doEnabled: !!c.env.EMAIL_HUB
 		};
