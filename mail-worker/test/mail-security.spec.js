@@ -2,36 +2,36 @@ import { describe, expect, it } from 'vitest';
 import { parseAuthResults, extractOtp } from '../src/utils/mail-security';
 
 describe('mail security metadata', () => {
-	it('reads spf/dmarc from authentication-results', () => {
+	it('reads spf/dmarc plus smtp.mailfrom and header.from', () => {
 		const result = parseAuthResults([
 			{ key: 'Authentication-Results', value: 'mx.google.com; spf=pass smtp.mailfrom=a.com; dmarc=fail header.from=a.com' }
 		]);
-		expect(result).toEqual({ spf: 'pass', dmarc: 'fail' });
+		expect(result).toEqual({ spf: 'pass', dmarc: 'fail', smtpMailfrom: 'a.com', headerFrom: 'a.com' });
 	});
 
 	it('returns empty values without headers', () => {
-		expect(parseAuthResults([])).toEqual({ spf: '', dmarc: '' });
+		expect(parseAuthResults([])).toEqual({ spf: '', dmarc: '', smtpMailfrom: '', headerFrom: '' });
 	});
 
 	it('只读第一个 Authentication-Results，忽略后续同名头', () => {
 		const result = parseAuthResults([
-			{ key: 'Authentication-Results', value: 'mx.cloudflare.net; spf=pass; dkim=pass; dmarc=pass' },
-			{ key: 'Authentication-Results', value: 'evil.example; spf=fail; dmarc=fail' }
+			{ key: 'Authentication-Results', value: 'mx.cloudflare.net; spf=pass smtp.mailfrom=a.com; dkim=pass; dmarc=pass header.from=a.com' },
+			{ key: 'Authentication-Results', value: 'evil.example; spf=fail smtp.mailfrom=evil.com; dmarc=fail header.from=evil.com' }
 		]);
-		expect(result).toEqual({ spf: 'pass', dmarc: 'pass' });
+		expect(result).toEqual({ spf: 'pass', dmarc: 'pass', smtpMailfrom: 'a.com', headerFrom: 'a.com' });
 	});
 
 	it('第一个头没有通过结果时不会到后续头里找', () => {
 		expect(parseAuthResults([
 			{ key: 'Authentication-Results', value: 'mx.cloudflare.net; spf=none; dmarc=none' },
 			{ key: 'Authentication-Results', value: 'mx.cloudflare.net; spf=pass; dmarc=pass' }
-		])).toEqual({ spf: 'none', dmarc: 'none' });
+		])).toEqual({ spf: 'none', dmarc: 'none', smtpMailfrom: '', headerFrom: '' });
 	});
 
 	it('忽略 ARC-Authentication-Results', () => {
 		expect(parseAuthResults([
 			{ key: 'ARC-Authentication-Results', value: 'i=1; mx.cloudflare.net; spf=pass; dmarc=pass' }
-		])).toEqual({ spf: '', dmarc: '' });
+		])).toEqual({ spf: '', dmarc: '', smtpMailfrom: '', headerFrom: '' });
 	});
 
 	it('extracts a keyword-adjacent code', () => {

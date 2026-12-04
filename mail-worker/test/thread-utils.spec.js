@@ -85,9 +85,10 @@ describe('会话汇总口径', () => {
 		expect(binds[0]).toBe(7);
 		expect(sql).toContain('t.category = ?');
 		expect(sql).toContain('t.latest_time >= ?');
-		expect(sql).toContain('t.subject COLLATE NOCASE LIKE ?');
+		expect(sql).toContain(`t.subject COLLATE NOCASE LIKE ? ESCAPE '\\'`);
 		expect(sql).not.toContain('%_x');
-		expect(binds).toContain('%%_x%');
+		// 通配符必须被转义成字面量，避免搜索 % / _ 命中全部会话
+		expect(binds).toContain('%\\%\\_x%');
 	});
 
 	it('全部分类不追加 category 条件', () => {

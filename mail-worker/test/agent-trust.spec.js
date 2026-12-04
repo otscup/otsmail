@@ -48,7 +48,42 @@ describe('agent trust: inbound mail', () => {
 	const config = { enabled: 1, inboundAddress: 'agent@example.com' };
 	const whitelist = [{ email: 'boss@example.com' }];
 
-	it('accepts dedicated address + whitelisted sender + SPF pass', () => {
+	it('accepts dedicated address + whitelisted sender + SPF pass aligned to From domain', () => {
+		const verdict = evaluateInboundTrust({
+			toAddress: 'agent@example.com',
+			fromAddress: 'boss@example.com',
+			config,
+			whitelist,
+			auth: { spf: 'pass', smtpMailfrom: 'example.com' }
+		});
+		expect(verdict.trusted).toBe(true);
+	});
+
+	it('accepts DMARC pass aligned to From domain', () => {
+		const verdict = evaluateInboundTrust({
+			toAddress: 'agent@example.com',
+			fromAddress: 'boss@example.com',
+			config,
+			whitelist,
+			auth: { dmarc: 'pass', headerFrom: 'example.com' }
+		});
+		expect(verdict.trusted).toBe(true);
+	});
+
+	it('rejects SPF pass when the envelope domain (smtp.mailfrom) does not match From', () => {
+		// 攻击者用自己的域名拿到 spf=pass，把 From 伪造成白名单地址
+		const verdict = evaluateInboundTrust({
+			toAddress: 'agent@example.com',
+			fromAddress: 'boss@example.com',
+			config,
+			whitelist,
+			auth: { spf: 'pass', dmarc: 'fail', smtpMailfrom: 'attacker.com', headerFrom: 'attacker.com' }
+		});
+		expect(verdict.trusted).toBe(false);
+		expect(verdict.reason).toBe('mail_auth_not_aligned');
+	});
+
+	it('rejects SPF pass without smtp.mailfrom (cannot prove alignment)', () => {
 		const verdict = evaluateInboundTrust({
 			toAddress: 'agent@example.com',
 			fromAddress: 'boss@example.com',
@@ -56,7 +91,20 @@ describe('agent trust: inbound mail', () => {
 			whitelist,
 			auth: { spf: 'pass' }
 		});
-		expect(verdict.trusted).toBe(true);
+		expect(verdict.trusted).toBe(false);
+		expect(verdict.reason).toBe('mail_auth_not_aligned');
+	});
+
+	it('rejects DMARC pass when header.from does not match From', () => {
+		const verdict = evaluateInboundTrust({
+			toAddress: 'agent@example.com',
+			fromAddress: 'boss@example.com',
+			config,
+			whitelist,
+			auth: { spf: 'fail', dmarc: 'pass', headerFrom: 'attacker.com' }
+		});
+		expect(verdict.trusted).toBe(false);
+		expect(verdict.reason).toBe('mail_auth_not_aligned');
 	});
 
 	it('rejects when the sender is not whitelisted', () => {
