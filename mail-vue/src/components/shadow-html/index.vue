@@ -138,6 +138,10 @@ function declaredWidth(node) {
 function normalizeLayoutWidth(node, style) {
   const wide = declaredWidth(node) >= FIXED_WIDTH_MIN
 
+  // 记下宽版面，供 autoScale 计算正文列宽（把信封进固定宽度的居中列里，
+  // 既让正文在阅读区左右留白相等，又保持表头与正文的相对位置）
+  if (wide) node.setAttribute('data-ots-wide', '1')
+
   // 宽度自适应的居中包装（margin:0 auto）同样会把整块正文推到右边
   if (wide && /\bauto\b/i.test(style)) {
     style = style.replace(/(?:^|;)\s*margin(?:-(?:left|right))?\s*:[^;]*\bauto\b[^;]*/gi, '')
@@ -366,6 +370,32 @@ function updateContent() {
   setupQuoteFolding()
 }
 
+// 宽版面（>=360px）收成一个与阅读区等宽或更窄的居中列：
+// 阅读区比版面宽时，正文列宽取版面自身宽度并左右平分留白；否则保持铺满。
+// 这样既不会出现“正文表相对表头右移”，也不会左贴边。
+function fitContentWidth(shadowContent, parentWidth) {
+  let natural = 0
+  shadowContent.querySelectorAll('[data-ots-wide]').forEach(el => {
+    // 图片按 max-width:100% 自适应，不参与列宽计算
+    if (el.tagName === 'TABLE' || el.tagName === 'DIV' || el.tagName === 'CENTER') {
+      natural = Math.max(natural, declaredWidth(el))
+    }
+  })
+  if (natural >= FIXED_WIDTH_MIN && natural < parentWidth) {
+    shadowContent.style.width = `${natural}px`
+    shadowContent.style.minWidth = '0'
+    // 用内联样式居中：正文 <body style="margin:0"> 会被注入到 .shadow-content，
+    // 样式表里的 margin:auto 会被它覆盖
+    shadowContent.style.marginLeft = 'auto'
+    shadowContent.style.marginRight = 'auto'
+  } else {
+    shadowContent.style.width = ''
+    shadowContent.style.minWidth = ''
+    shadowContent.style.marginLeft = ''
+    shadowContent.style.marginRight = ''
+  }
+}
+
 function autoScale() {
   if (!shadowRoot || !contentBox.value) return
 
@@ -375,14 +405,14 @@ function autoScale() {
   if (!shadowContent) return
 
   const parentWidth = parent.offsetWidth
+  fitContentWidth(shadowContent, parentWidth)
   const childWidth = shadowContent.scrollWidth
 
   if (childWidth === 0) return
 
-  const scale = parentWidth / childWidth
-
+  // 只在内容超出阅读区时缩小，不再把窄内容放大
   const hostElement = shadowRoot.host
-  hostElement.style.zoom = scale
+  hostElement.style.zoom = childWidth > parentWidth ? parentWidth / childWidth : ''
 }
 
 function ensureShadow() {
