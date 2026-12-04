@@ -48,3 +48,8 @@ app.get('/pick', async (c) => {
 app.post('/pick', async (c) => {
 	return shareService.pickup(c);
 });
+
+// 公开取件页（SPA）用：取件码 + 可选密码换取一次性入口地址
+app.post('/pick/check', async (c) => {
+	return shareService.pickupCheck(c);
+});

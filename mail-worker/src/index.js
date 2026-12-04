@@ -39,7 +39,7 @@ export default {
 		}
 
 		// 分享页与取件页由 Worker 服务端渲染，不能落到 SPA 首页（会先要求登录）
-		if (url.pathname.startsWith('/s/') || url.pathname === '/pick') {
+		if (url.pathname.startsWith('/s/') || url.pathname === '/pick' || url.pathname.startsWith('/pick/')) {
 			return app.fetch(req, env, ctx);
 		}
 

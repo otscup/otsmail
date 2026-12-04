@@ -73,11 +73,14 @@ const routes = [
             {
                 path: '/files',
                 name: 'files',
-                component: () => import('@/views/files/index.vue'),
+                // /get 与 /p 是同一个取件入口的短别名：未登录时展示取件页，登录后仍是文件柜
+                alias: ['/get', '/p'],
+                component: () => import('@/views/files/entry.vue'),
                 meta: {
                     title: 'fileCabinet',
                     name: 'files',
-                    menu: true
+                    menu: true,
+                    public: true
                 }
             },
             {
@@ -209,6 +212,11 @@ router.beforeEach((to, from, next) => {
     }
 
     const token = getToken()
+
+    // 公开入口（取件页 /files、/get、/p）：未登录也要能打开，页面内部自行分流
+    if (!token && to.meta.public) {
+        return next()
+    }
 
     if (!token && to.name !== 'login' && to.name !== 'setup') {
         return next({name: 'login'})

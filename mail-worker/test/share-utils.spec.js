@@ -3,6 +3,8 @@ import {
 	generateShareToken,
 	generatePickupCode,
 	normalizePickupCode,
+	isPickupCodeFormat,
+	pickupFailureReason,
 	isShareExpired,
 	normalizeExpireDays,
 	normalizeCountLimit,
@@ -32,6 +34,36 @@ describe('分享取件码与链接', () => {
 	it('取件码输入会忽略大小写、空格与短横线', () => {
 		expect(normalizePickupCode(' ab-cd 2345 ')).toBe('ABCD2345');
 		expect(normalizePickupCode('a2b3c4d5')).toBe('A2B3C4D5');
+	});
+
+	it('取件码格式校验只接受 8 位无歧义字符', () => {
+		expect(isPickupCodeFormat('A2B3C4D5')).toBe(true);
+		expect(isPickupCodeFormat(' a2b3-c4d5 ')).toBe(true);
+		expect(isPickupCodeFormat('A2B3C4D')).toBe(false);
+		expect(isPickupCodeFormat('A2B3C4D56')).toBe(false);
+		expect(isPickupCodeFormat('A2B3C4D0')).toBe(false);
+		expect(isPickupCodeFormat('')).toBe(false);
+	});
+});
+
+describe('取件状态映射', () => {
+	const base = { status: 1, expireTime: null, viewLimit: 0, viewCount: 0, downloadLimit: 0, downloadCount: 0 };
+
+	it('正常分享返回 null', () => {
+		expect(pickupFailureReason(base)).toBeNull();
+		expect(pickupFailureReason({ ...base, viewLimit: 5, viewCount: 1 })).toBeNull();
+	});
+
+	it('不存在或已撤销统一按 not_found 处理', () => {
+		expect(pickupFailureReason(null)).toBe('not_found');
+		expect(pickupFailureReason({ ...base, status: 0 })).toBe('not_found');
+	});
+
+	it('过期、查看用尽、下载用尽分别映射到独立原因', () => {
+		const now = Date.parse('2026-12-02T00:00:00Z');
+		expect(pickupFailureReason({ ...base, expireTime: '2026-12-01 00:00:00' }, now)).toBe('expired');
+		expect(pickupFailureReason({ ...base, viewLimit: 1, viewCount: 1 })).toBe('view_exhausted');
+		expect(pickupFailureReason({ ...base, downloadLimit: 2, downloadCount: 2 })).toBe('download_exhausted');
 	});
 });
 

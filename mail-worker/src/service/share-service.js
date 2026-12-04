@@ -13,7 +13,9 @@ import {
 	generateShareToken,
 	generatePickupCode,
 	normalizePickupCode,
+	isPickupCodeFormat,
 	isShareExpired,
+	pickupFailureReason,
 	normalizeExpireDays,
 	normalizeCountLimit,
 	canServeViewFile
@@ -291,11 +293,20 @@ function unlockPayload(shareId, nonce, exp) {
 	return `unlock|${shareId}|${nonce}|${exp}`;
 }
 
-async function makeUnlockSig(c, shareId, ttl = 600) {
+// 密码验证通过后签发的入口凭证：与普通入口同样的 nonce 一次性消费，
+// 只是多一个"密码已验证"的声明，避免在取件页输完密码到详情页再输一遍。
+function unlockPasswordPayload(shareId, nonce, exp) {
+	return `unlock-pw|${shareId}|${nonce}|${exp}`;
+}
+
+async function makeUnlockSig(c, shareId, ttl = 600, options = {}) {
 	const exp = Math.floor(Date.now() / 1000) + ttl;
 	// 一次性 nonce：签名本身只能证明"曾经验证过取件码"，真正放行时要原子消费掉
 	const nonce = randomNonce();
-	const sig = await signData(c, unlockPayload(shareId, nonce, exp));
+	const payload = options.password
+		? unlockPasswordPayload(shareId, nonce, exp)
+		: unlockPayload(shareId, nonce, exp);
+	const sig = await signData(c, payload);
 	try {
 		await c.env.db.prepare(
 			'INSERT INTO share_unlock_nonce (nonce, share_id, expire_at) VALUES (?, ?, ?)'
@@ -308,10 +319,18 @@ async function makeUnlockSig(c, shareId, ttl = 600) {
 }
 
 async function checkUnlockSig(c, shareId, exp, sig, nonce) {
-	if (!exp || !sig || !nonce) return false;
+	if (!exp || !sig || !nonce) return { valid: false, withPassword: false };
 	const expNum = Number(exp);
-	if (!Number.isFinite(expNum) || expNum < Math.floor(Date.now() / 1000)) return false;
-	return verifyData(c, unlockPayload(shareId, nonce, exp), sig);
+	if (!Number.isFinite(expNum) || expNum < Math.floor(Date.now() / 1000)) {
+		return { valid: false, withPassword: false };
+	}
+	if (await verifyData(c, unlockPasswordPayload(shareId, nonce, exp), sig)) {
+		return { valid: true, withPassword: true };
+	}
+	if (await verifyData(c, unlockPayload(shareId, nonce, exp), sig)) {
+		return { valid: true, withPassword: false };
+	}
+	return { valid: false, withPassword: false };
 }
 
 // 原子消费：DELETE 影响行数为 1 才算首次使用，重放拿不到行。
@@ -683,6 +702,37 @@ async function renderContentPage(c, row, target) {
 	});
 }
 
+// 公开取件页展示用：只返回文件名/大小/是否可预览，不签发任何文件地址。
+// 真正的查看/下载仍由 /s/:token 页面按权限与次数发放，避免绕过扣减。
+async function pickupFileList(c, row, target) {
+	const LIMIT = 20;
+	if (target.kind === 'email') {
+		const rows = await orm(c).select().from(att).where(and(
+			eq(att.emailId, Number(row.emailId)),
+			eq(att.userId, Number(row.userId)),
+			eq(att.type, 0),
+			isNull(att.contentId)
+		)).all();
+		return {
+			total: rows.length,
+			items: rows.slice(0, LIMIT).map(item => ({
+				filename: item.filename,
+				size: Number(item.size || 0),
+				previewable: canPreview(item.filename, item.mimeType)
+			}))
+		};
+	}
+	const meta = target.kind === 'att' ? target.attRow : target.fileRow;
+	return {
+		total: 1,
+		items: [{
+			filename: meta.filename,
+			size: Number(meta.size || 0),
+			previewable: canPreview(meta.filename, meta.mimeType)
+		}]
+	};
+}
+
 async function uniqueCode(c) {
 	for (let i = 0; i < 6; i++) {
 		const code = generatePickupCode();
@@ -914,13 +964,19 @@ const shareService = {
 		const sig = c.req.query('sig');
 		const nonce = c.req.query('n');
 		let codeVerified = false;
+		let passwordVerified = false;
 		if (needCode) {
-			codeVerified = await checkUnlockSig(c, row.shareId, exp, sig, nonce);
+			const unlockState = await checkUnlockSig(c, row.shareId, exp, sig, nonce);
+			codeVerified = unlockState.valid;
+			passwordVerified = unlockState.withPassword;
 			if (!codeVerified) {
 				return gatePage(row, target);
 			}
 		}
-		if (row.passwordHash) return gatePage(row, target, { skipCode: codeVerified, exp, sig, nonce });
+		// 入口签名已经证明密码验证过时不再重复要密码；否则仍然进密码页
+		if (row.passwordHash && !(codeVerified && passwordVerified)) {
+			return gatePage(row, target, { skipCode: codeVerified, exp, sig, nonce });
+		}
 		// 一次性入口签名：真正放行正文前原子消费，重放只能回到验证页
 		if (codeVerified && !await consumeUnlockNonce(c, nonce)) {
 			return gatePage(row, target);
@@ -958,14 +1014,16 @@ const shareService = {
 		let ok = true;
 		let codeFromForm = false;
 		// 取件页跳转过来时带一次性签名，已验证过取件码，这里不再要求重复输入
-		const codeVerified = await checkUnlockSig(
+		const unlockState = await checkUnlockSig(
 			c, row.shareId, c.req.query('exp'), c.req.query('sig'), nonce
 		);
+		const codeVerified = unlockState.valid;
 		if (row.code && !codeVerified) {
 			codeFromForm = timingSafeEqual(normalizePickupCode(form.code), row.code);
 			ok = codeFromForm;
 		}
-		if (ok && row.passwordHash) {
+		// 带 unlock-pw 签名时密码在取件页已经校验过，不再要求第二遍
+		if (ok && row.passwordHash && !unlockState.withPassword) {
 			ok = await cryptoUtils.verifyPassword(String(form.password || ''), row.passwordSalt, row.passwordHash);
 		}
 
@@ -1053,6 +1111,97 @@ const shareService = {
 			headers: {
 				Location: `/s/${encodeURIComponent(row.token)}?exp=${exp}&sig=${sig}&n=${nonce}`,
 				'Cache-Control': 'no-store'
+			}
+		});
+	},
+
+	// POST /pick/check：公开取件页使用的 JSON 接口，只把取件码换成一次性入口地址。
+	// 查看/下载次数、nonce 一次性、失败限流全部沿用现有逻辑，不在这里放行文件流。
+	async pickupCheck(c) {
+		try {
+			await assertShareHardeningTables(c);
+		} catch (e) {
+			if (e?.code === 503) {
+				return c.json({ code: 503, message: '取件服务暂时不可用，请稍后重试。', data: null }, 503);
+			}
+			throw e;
+		}
+
+		const ip = clientIp(c);
+		const bucket = new Date().toISOString().slice(0, 13);
+		const rateKey = `share:pick:${ip}:${bucket}`;
+		if (await rateRead(c, rateKey) >= 30) {
+			return c.json({ code: 429, message: '尝试验证次数过多，请稍后再试。', data: null }, 429);
+		}
+		await rateBump(c, rateKey, 3700);
+
+		let body = {};
+		try {
+			body = await c.req.json();
+		} catch {
+			body = {};
+		}
+
+		const code = normalizePickupCode(body.code);
+		if (!isPickupCodeFormat(code)) {
+			return c.json({ code: 200, message: 'success', data: { ok: false, reason: 'invalid_code' } });
+		}
+
+		const row = await orm(c).select().from(share).where(and(
+			eq(share.code, code),
+			eq(share.status, SHARE_STATUS.ON)
+		)).get();
+		const reason = pickupFailureReason(row);
+		if (reason) {
+			return c.json({ code: 200, message: 'success', data: { ok: false, reason } });
+		}
+
+		const target = await loadTarget(c, row);
+		if (!target) {
+			return c.json({ code: 200, message: 'success', data: { ok: false, reason: 'unavailable' } });
+		}
+
+		let withPassword = false;
+		if (row.passwordHash) {
+			const password = String(body.password || '');
+			if (!password) {
+				return c.json({
+					code: 200,
+					message: 'success',
+					data: { ok: false, reason: 'need_password', title: row.title || '' }
+				});
+			}
+			const failKey = `share:fail:${row.shareId}:${ip}`;
+			if (await rateRead(c, failKey) >= 10) {
+				return c.json({ code: 429, message: '验证失败次数过多，请稍后再试。', data: null }, 429);
+			}
+			const passed = await cryptoUtils.verifyPassword(password, row.passwordSalt, row.passwordHash);
+			if (!passed) {
+				await rateBump(c, failKey, 600);
+				return c.json({ code: 200, message: 'success', data: { ok: false, reason: 'bad_password' } });
+			}
+			await rateClear(c, failKey);
+			withPassword = true;
+		}
+
+		const { exp, sig, nonce } = await makeUnlockSig(c, row.shareId, 600, { password: withPassword });
+		const files = await pickupFileList(c, row, target);
+		return c.json({
+			code: 200,
+			message: 'success',
+			data: {
+				ok: true,
+				redirect: `/s/${encodeURIComponent(row.token)}?exp=${exp}&sig=${sig}&n=${nonce}`,
+				share: {
+					title: row.title || '',
+					kind: Number(row.kind),
+					allowDownload: Number(row.allowDownload) === 1,
+					hasPassword: !!row.passwordHash,
+					expireTime: row.expireTime,
+					viewLimit: Number(row.viewLimit || 0),
+					downloadLimit: Number(row.downloadLimit || 0)
+				},
+				files
 			}
 		});
 	},

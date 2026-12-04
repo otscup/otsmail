@@ -1,28 +1,32 @@
 <template>
-  <el-container class="layout layout-v2" :class="{ 'layout-collapsed': uiStore.asideCollapsed && !isMobile }"
-                :style="{ gridTemplateColumns: isMobile ? '1fr' : (uiStore.asideCollapsed ? '1fr' : '272px 1fr') }">
-    <el-aside
-        v-if="!uiStore.asideCollapsed || isMobile"
-        class="aside"
-        :width="isMobile ? '280px' : '272px'"
-        :class="uiStore.asideShow ? 'aside-show' : 'el-aside-hide'">
-      <Aside />
-    </el-aside>
-    <div
-        v-if="uiStore.asideShow && isMobile"
-        class="overlay-show"
-        @click="uiStore.asideShow = false"
-    ></div>
-    <el-container class="main-container">
-      <el-main>
-        <el-header>
-            <Header />
-        </el-header>
-        <Main />
-      </el-main>
+  <!-- 未登录只渲染 route 组件（公开取件页），不挂侧边栏/顶栏，避免无 token 时请求接口被踢回登录 -->
+  <template v-if="authed">
+    <el-container class="layout layout-v2" :class="{ 'layout-collapsed': uiStore.asideCollapsed && !isMobile }"
+                  :style="{ gridTemplateColumns: isMobile ? '1fr' : (uiStore.asideCollapsed ? '1fr' : '272px 1fr') }">
+      <el-aside
+          v-if="!uiStore.asideCollapsed || isMobile"
+          class="aside"
+          :width="isMobile ? '280px' : '272px'"
+          :class="uiStore.asideShow ? 'aside-show' : 'el-aside-hide'">
+        <Aside />
+      </el-aside>
+      <div
+          v-if="uiStore.asideShow && isMobile"
+          class="overlay-show"
+          @click="uiStore.asideShow = false"
+      ></div>
+      <el-container class="main-container">
+        <el-main>
+          <el-header>
+              <Header />
+          </el-header>
+          <Main />
+        </el-main>
+      </el-container>
     </el-container>
-  </el-container>
-  <writer ref="writerRef" />
+    <writer ref="writerRef" />
+  </template>
+  <router-view v-else />
 </template>
 
 <script setup>
@@ -34,12 +38,15 @@ import { useRoute } from 'vue-router'
 import router from '@/router/index.js'
 import {useUiStore} from "@/store/ui.js";
 import {useUserStore} from "@/store/user.js";
+import {hasToken} from "@/utils/token-store.js";
 import writer from '@/layout/write/index.vue'
 
 const uiStore = useUiStore();
 const userStore = useUserStore();
 const route = useRoute();
 const writerRef = ref({})
+// 登录态在进入/离开 layout 时确定：登录页与公开取件页都不在 layout 内，挂载后无需再切换
+const authed = ref(hasToken())
 const initials = computed(() => {
   const name = userStore.user.name || userStore.user.email || 'O'
   return String(name).trim().charAt(0).toUpperCase()
