@@ -53,7 +53,7 @@
         </div>
         <div class="file-body">
           <div class="file-line">
-            <span class="file-name" :title="row.filename">{{ row.filename }}</span>
+            <button type="button" class="file-name" :title="row.filename">{{ row.filename }}</button>
             <el-tag class="file-status" size="small" round
                     :type="row.activeShareCount > 0 ? 'success' : 'info'" effect="plain">
               {{ row.activeShareCount > 0 ? $t('shareActive') : $t('shareInactive') }}
@@ -89,7 +89,7 @@
             <template #dropdown>
               <el-dropdown-menu>
                 <el-dropdown-item command="preview">
-                  <Icon icon="mdi:file-eye-outline" width="16" height="16"/>&nbsp;预览
+                  <Icon icon="mdi:file-eye-outline" width="16" height="16"/>&nbsp;{{ $t('preview') }}
                 </el-dropdown-item>
                 <el-dropdown-item command="share">
                   <Icon icon="mdi:share-variant-outline" width="16" height="16"/>&nbsp;{{ $t('shareFile') }}
@@ -412,7 +412,7 @@ function download(row) {
 function openPreview(row) {
   if (!row) return
   if (!previewKind(row.filename)) {
-    ElMessage({ message: '该格式暂不支持在线预览，请使用右侧菜单下载后查看', type: 'warning', plain: true })
+    ElMessage({ message: t('filePreviewUnsupportedTip'), type: 'warning', plain: true })
     return
   }
   previewFile.value = { ...row }
@@ -692,12 +692,23 @@ onMounted(() => {
 .file-name {
   flex: 1 1 auto;
   min-width: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  font-family: inherit;
   font-size: 14px;
   font-weight: 600;
+  text-align: left;
   color: var(--rd-text, #111827);
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
+  cursor: pointer;
+}
+.file-name:focus-visible {
+  outline: 2px solid var(--rd-accent, #0a84ff);
+  outline-offset: 2px;
+  border-radius: 4px;
 }
 .file-row:hover .file-name {
   color: var(--rd-accent, #0a84ff);

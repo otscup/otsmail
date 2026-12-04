@@ -1,7 +1,7 @@
 <template>
   <el-dialog
       :model-value="modelValue"
-      :title="file?.filename || '文件预览'"
+      :title="file?.filename || t('filePreviewTitle')"
       width="min(1000px, 94vw)"
       class="att-preview-dialog"
       destroy-on-close
@@ -10,20 +10,22 @@
     <div ref="shellRef" class="att-preview-shell">
       <div class="att-preview-head">
         <span>{{ file?.filename || '' }}</span>
-        <a v-if="file?.url" class="fp-head-action" :href="file.url" @click.prevent="download">下载</a>
-        <el-tooltip :content="fullscreen ? '退出全屏' : '放大全屏'" placement="bottom">
-          <button type="button" class="att-preview-expand" @click="toggleFullscreen">
+        <a v-if="file?.url" class="fp-head-action" :href="file.url" @click.prevent="download">{{ t('filePreviewDownload') }}</a>
+        <el-tooltip :content="fullscreen ? t('filePreviewExitFullscreen') : t('filePreviewFullscreen')" placement="bottom">
+          <button type="button" class="att-preview-expand"
+                  :aria-label="fullscreen ? t('filePreviewExitFullscreen') : t('filePreviewFullscreen')"
+                  @click="toggleFullscreen">
             <Icon :icon="fullscreen ? 'mdi:fullscreen-exit' : 'mdi:fullscreen'" width="22" height="22"/>
           </button>
         </el-tooltip>
       </div>
 
       <div v-if="kind === 'image'" class="fp-image-wrap">
-        <img class="fp-image" :src="file?.url" :alt="file?.filename || 'image'"/>
+        <img class="fp-image" :src="file?.url" :alt="file?.filename || t('filePreviewTitle')"/>
       </div>
 
       <div v-else-if="kind === 'csv'" class="att-csv-wrap">
-        <div v-if="csvLoading" class="att-preview-note">正在读取 CSV…</div>
+        <div v-if="csvLoading" class="att-preview-note">{{ t('filePreviewReadingCsv') }}</div>
         <div v-else-if="csvError" class="att-preview-note error">{{ csvError }}</div>
         <table v-else class="att-csv-table">
           <tbody>
@@ -35,26 +37,26 @@
       </div>
 
       <div v-else-if="kind === 'markdown'" class="att-md-wrap">
-        <div v-if="mdLoading" class="att-preview-note">正在读取 Markdown…</div>
+        <div v-if="mdLoading" class="att-preview-note">{{ t('filePreviewReadingMarkdown') }}</div>
         <div v-else-if="mdError" class="att-preview-note error">{{ mdError }}</div>
         <article v-else class="att-md" v-html="mdHtml"></article>
       </div>
 
       <div v-else-if="kind === 'iframe' || kind === 'office'" ref="frameWrapRef" class="att-frame-wrap">
-        <div v-if="officeLoading" class="att-preview-note">正在加载在线预览…</div>
+        <div v-if="officeLoading" class="att-preview-note">{{ t('filePreviewLoadingOnline') }}</div>
         <iframe
             v-if="url"
             :src="url"
             class="att-preview-frame"
             :style="kind === 'office' ? officeFrameStyle : undefined"
             :sandbox="kind === 'iframe' && !url.startsWith('https://view.officeapps.live.com') ? 'allow-scripts allow-forms allow-popups' : undefined"
-            :title="file?.filename || 'preview'"
+            :title="file?.filename || t('filePreviewTitle')"
             @load="officeLoading = false"/>
       </div>
 
       <div v-else class="fp-empty">
-        <p>该格式暂不支持在线预览。</p>
-        <el-button v-if="file?.url" type="primary" plain @click="download">下载后查看</el-button>
+        <p>{{ t('filePreviewUnsupported') }}</p>
+        <el-button v-if="file?.url" type="primary" plain @click="download">{{ t('filePreviewDownloadToView') }}</el-button>
       </div>
     </div>
   </el-dialog>
@@ -64,6 +66,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { Icon } from '@iconify/vue'
 import { ElMessageBox } from 'element-plus'
+import { useI18n } from 'vue-i18n'
 import DOMPurify from 'dompurify'
 import { marked } from 'marked'
 import { getExtName, previewKind } from '@/utils/file-utils.js'
@@ -73,6 +76,7 @@ const props = defineProps({
   file: { type: Object, default: null }
 })
 const emit = defineEmits(['update:modelValue'])
+const { t, locale } = useI18n()
 
 // 每个部署方自己配 OnlyOffice 页面；没配就走 Office Online（打开前需要用户确认外发文件地址）
 const onlyOfficeUrl = import.meta.env.VITE_ONLYOFFICE_URL || ''
@@ -186,7 +190,7 @@ function openOnlyOffice(file) {
       permissions: { edit: false, download: true, print: true }
     },
     documentType,
-    editorConfig: { mode: 'view', lang: 'zh' },
+    editorConfig: { mode: 'view', lang: String(locale.value).startsWith('zh') ? 'zh' : 'en' },
     width: '100%',
     height: '100%'
   }
@@ -206,9 +210,9 @@ async function openOffice(file) {
   if (onlyOfficeUrl) return openOnlyOffice(file)
   try {
     await ElMessageBox.confirm(
-      'Office 文件将由微软 Office Online 在线渲染，文件地址会临时提供给第三方服务。是否继续？',
-      '在线预览 Office 文件',
-      { confirmButtonText: '继续预览', cancelButtonText: '取消', type: 'warning' }
+      t('officePreviewConfirmText'),
+      t('officePreviewConfirmTitle'),
+      { confirmButtonText: t('officePreviewConfirmOk'), cancelButtonText: t('officePreviewConfirmCancel'), type: 'warning' }
     )
   } catch {
     resetState()
@@ -235,7 +239,7 @@ function openFile(file) {
     fetch(absoluteUrl(file.url))
       .then(r => { if (!r.ok) throw new Error(`HTTP ${r.status}`); return r.text() })
       .then(text => { csvRows.value = parseCsv(text) })
-      .catch(e => { csvError.value = `CSV 读取失败：${e.message}` })
+      .catch(e => { csvError.value = t('filePreviewCsvFailed', { msg: e.message }) })
       .finally(() => { csvLoading.value = false })
     return
   }
@@ -244,7 +248,7 @@ function openFile(file) {
     fetch(absoluteUrl(file.url))
       .then(r => { if (!r.ok) throw new Error(`HTTP ${r.status}`); return r.text() })
       .then(text => { mdHtml.value = DOMPurify.sanitize(marked.parse(text)) })
-      .catch(e => { mdError.value = `Markdown 读取失败：${e.message}` })
+      .catch(e => { mdError.value = t('filePreviewMarkdownFailed', { msg: e.message }) })
       .finally(() => { mdLoading.value = false })
     return
   }
