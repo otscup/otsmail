@@ -4,7 +4,7 @@
  * 判定全部在代码层完成：
  * 1. 收件地址必须精确等于该用户配置的专用地址
  * 2. 发件地址必须在用户白名单内（精确匹配）
- * 3. SPF 或 DMARC 至少一项通过
+ * 3. SPF 或 DMARC 通过，且认证域与 From 域对齐（SPF 看 smtp.mailfrom，DMARC 看 header.from）
  * 任一条不满足 → 只记审计日志，不建 run、不调用模型。
  *
  * 通过后：邮件正文（纯文本）作为本次运行的指令，来源固定 inbound_mail；
@@ -52,7 +52,10 @@ export async function handleInboundMail({ env, emailRow, parsedEmail, auth }) {
 		whitelist,
 		auth: {
 			spf: emailRow?.authSpf || auth?.spf,
-			dmarc: emailRow?.authDmarc || auth?.dmarc
+			dmarc: emailRow?.authDmarc || auth?.dmarc,
+			// 域对齐信息不落库，只在本轮收信解析里透传
+			smtpMailfrom: auth?.smtpMailfrom || '',
+			headerFrom: auth?.headerFrom || ''
 		}
 	});
 

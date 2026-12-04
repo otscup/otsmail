@@ -8,6 +8,11 @@ app.get('/file/list', async (c) => {
 	return c.json(result.ok(data));
 });
 
+app.get('/file/usage', async (c) => {
+	const data = await fileService.usage(c, userContext.getUserId(c));
+	return c.json(result.ok(data));
+});
+
 app.post('/file/upload', async (c) => {
 	const data = await fileService.upload(c, await c.req.json(), userContext.getUserId(c));
 	return c.json(result.ok(data));

@@ -64,13 +64,45 @@ function sqlTime(ms = Date.now()) {
 	return dayjs(ms).utc().format('YYYY-MM-DD HH:mm:ss');
 }
 
+// 分享加固依赖的幂等表；缺失时 fail-closed，不允许静默降级为"不限流、nonce 可重放"
+const SHARE_HARDENING_TABLES = ['share_rate', 'share_unlock_nonce'];
+
+export function isMissingShareHardeningTable(e) {
+	return /no such table:\s*(share_rate|share_unlock_nonce|task_lease)/i.test(String(e?.message || e));
+}
+
+function shareMigrationError() {
+	return new BizError(
+		'数据库尚未执行分享加固迁移（migrations/2026-12-03-01-share-hardening.sql），请先确认后执行',
+		503
+	);
+}
+
+async function hardeningTablesReady(c) {
+	try {
+		const { results = [] } = await c.env.db.prepare(
+			`SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('share_rate','share_unlock_nonce')`
+		).all();
+		const names = new Set((results || []).map(row => String(row.name)));
+		return SHARE_HARDENING_TABLES.every(name => names.has(name));
+	} catch {
+		return false;
+	}
+}
+
+// 入口校验：缺表时抛 503，供页面/接口统一处理
+export async function assertShareHardeningTables(c) {
+	if (!(await hardeningTablesReady(c))) throw shareMigrationError();
+}
+
 async function rateRead(c, key) {
 	try {
 		const row = await c.env.db.prepare(
 			'SELECT count FROM share_rate WHERE rate_key = ? AND expire_at > datetime(\'now\')'
 		).bind(key).first();
 		return Number(row?.count || 0);
-	} catch {
+	} catch (e) {
+		if (isMissingShareHardeningTable(e)) throw shareMigrationError();
 		return 0;
 	}
 }
@@ -89,8 +121,9 @@ async function rateBump(c, key, ttl) {
 		if (Math.random() < 0.02) {
 			await c.env.db.prepare('DELETE FROM share_rate WHERE expire_at <= datetime(\'now\')').run();
 		}
-	} catch {
-		// 限流表不可用时不阻断正常分享访问，权限仍由签名与次数扣减保证
+	} catch (e) {
+		// 缺表时不能静默放行限流；其它临时故障不阻断正常分享访问
+		if (isMissingShareHardeningTable(e)) throw shareMigrationError();
 	}
 }
 
@@ -268,6 +301,7 @@ async function makeUnlockSig(c, shareId, ttl = 600) {
 			'INSERT INTO share_unlock_nonce (nonce, share_id, expire_at) VALUES (?, ?, ?)'
 		).bind(nonce, Number(shareId), sqlTime(exp * 1000)).run();
 	} catch (e) {
+		if (isMissingShareHardeningTable(e)) throw shareMigrationError();
 		console.warn('share unlock nonce unavailable', { message: e?.message });
 	}
 	return { exp, sig, nonce };
@@ -280,7 +314,8 @@ async function checkUnlockSig(c, shareId, exp, sig, nonce) {
 	return verifyData(c, unlockPayload(shareId, nonce, exp), sig);
 }
 
-// 原子消费：DELETE 影响行数为 1 才算首次使用，重放拿不到行；表不可用时降级为仅依赖过期时间
+// 原子消费：DELETE 影响行数为 1 才算首次使用，重放拿不到行。
+// 缺表时直接 503，不能返回 true 把未消费当作已消费（等于放行重放）。
 async function consumeUnlockNonce(c, nonce) {
 	if (!nonce) return false;
 	try {
@@ -289,6 +324,7 @@ async function consumeUnlockNonce(c, nonce) {
 		).bind(String(nonce)).run();
 		return Number(res?.meta?.changes ?? res?.changes ?? 0) > 0;
 	} catch (e) {
+		if (isMissingShareHardeningTable(e)) throw shareMigrationError();
 		console.warn('share unlock nonce check failed', { message: e?.message });
 		return true;
 	}
@@ -494,6 +530,10 @@ function errorPage(message, status = 404) {
 
 function tooManyPage() {
 	return errorPage('验证失败次数过多，请稍后再试。', 429);
+}
+
+function unavailablePage() {
+	return errorPage('服务暂时不可用，请稍后重试。', 503);
 }
 
 const PREVIEW_EXTS = ['pdf', 'txt', 'text', 'json', 'log', 'xml', 'yml', 'yaml', 'ini', 'md', 'csv', 'png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp'];
@@ -856,6 +896,13 @@ const shareService = {
 
 	// GET /s/:token
 	async page(c, token) {
+		// 缺表时限流与 nonce 一次性都失效，入口直接 fail-closed
+		try {
+			await assertShareHardeningTables(c);
+		} catch (e) {
+			if (e?.code === 503) return unavailablePage();
+			throw e;
+		}
 		const row = await loadShare(c, token);
 		if (!row) return errorPage('分享不存在、已过期或已被取消。', 404);
 		const target = await loadTarget(c, row);
@@ -885,6 +932,12 @@ const shareService = {
 
 	// POST /s/:token/unlock
 	async unlock(c, token) {
+		try {
+			await assertShareHardeningTables(c);
+		} catch (e) {
+			if (e?.code === 503) return unavailablePage();
+			throw e;
+		}
 		const row = await loadShare(c, token);
 		if (!row) return errorPage('分享不存在、已过期或已被取消。', 404);
 		const target = await loadTarget(c, row);
@@ -960,6 +1013,12 @@ const shareService = {
 
 	// POST /pick
 	async pickup(c) {
+		try {
+			await assertShareHardeningTables(c);
+		} catch (e) {
+			if (e?.code === 503) return unavailablePage();
+			throw e;
+		}
 		const ip = clientIp(c);
 		const bucket = new Date().toISOString().slice(0, 13);
 		const key = `share:pick:${ip}:${bucket}`;

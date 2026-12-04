@@ -477,7 +477,8 @@ const emailService = {
 		if (utf8Size(html) > MAX_SEND_HTML_BYTES) throw new BizError(t('contentTooLarge'));
 
 		// 配额先占后发：条件自增放在投递之前，避免并发请求都通过预检后各发一封造成超发。
-		// 投递失败时退回本次占额；网络超时等「可能已投递」的情况保守保留占额。
+		// 投递抛错时一律退回本次占额（不区分明确失败与超时）：超时后实际已投递会漏算额度，
+		// 这里接受这点额度漏算，换取失败重试不被卡住。
 		let quotaReserved = 0;
 		if (roleRow.sendCount && roleRow.sendType !== 'internal') {
 			const increased = await userService.incrUserSendCount(c, recipients.length, userId, roleRow.sendCount);

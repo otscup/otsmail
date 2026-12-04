@@ -349,11 +349,25 @@ export async function listMemory(c, userId) {
 	return rows.map(mapMemory);
 }
 
+// 每用户记忆条数上限：读侧只取 30 条，没有写侧上限会被 MCP 直接写爆表
+export const MEMORY_LIMIT = 200;
+
 export async function upsertMemory(c, userId, { scope = 'user', key, value, source = 'manual' }) {
 	const scopeName = ['user', 'contact', 'domain'].includes(String(scope)) ? String(scope) : 'user';
 	const memKey = String(key || '').trim().slice(0, 200);
 	const text = String(value || '').trim().slice(0, 2000);
 	if (!memKey || !text) throw new Error('memory key and value are required');
+
+	const existing = await one(c,
+		'SELECT memory_id FROM agent_memory WHERE user_id = ? AND scope = ? AND mem_key = ?',
+		[Number(userId), scopeName, memKey]);
+	if (!existing) {
+		const counted = await one(c, 'SELECT COUNT(*) AS n FROM agent_memory WHERE user_id = ?', [Number(userId)]);
+		if (Number(counted?.n || 0) >= MEMORY_LIMIT) {
+			throw new Error(`记忆条数已达上限（最多 ${MEMORY_LIMIT} 条），请先删除旧记忆`);
+		}
+	}
+
 	const now = new Date().toISOString();
 	await run(c, `
 		INSERT INTO agent_memory (user_id, scope, mem_key, value, source, update_time)

@@ -123,12 +123,24 @@ export function canAutoExecute(risk) {
 	return AUTO_EXECUTE_RISKS.includes(String(risk || 'write'));
 }
 
+/** 取邮箱域名（支持 `Name <a@b.com>`、`@b.com`、裸域）。 */
+function domainOf(value) {
+	let text = String(value || '').trim().toLowerCase();
+	text = text.replace(/^["'<\[]+|["'>\]]+$/g, '');
+	const at = text.lastIndexOf('@');
+	if (at >= 0) text = text.slice(at + 1);
+	return text.replace(/\.$/, '');
+}
+
 /**
  * 入站邮件是否可作为 agent 指令（纯函数，便于单测）：
  * 1. 该用户的 agent 已启用且有专用地址
  * 2. 收件地址精确等于专用地址
  * 3. 发件地址在用户白名单内（精确匹配）
- * 4. 邮件通过 SPF 或 DMARC（缺失也视为未通过，宁可不触发）
+ * 4. 邮件通过 SPF 或 DMARC，且身份域与 From 域对齐：
+ *    - SPF 校验信封域（smtp.mailfrom），必须与 From 域一致；
+ *    - DMARC 绑定 From 头域（header.from），通过且与 From 域一致（缺 header.from 时按 DMARC 自身语义放行）。
+ *    只拿裸 spf/dmarc 值判定会让"自己的域名 SPF pass + 伪造白名单 From"绕过，必须做域对齐。
  */
 export function evaluateInboundTrust({ toAddress, fromAddress, config, whitelist, auth } = {}) {
 	if (!config || Number(config.enabled) !== 1) {
@@ -142,10 +154,22 @@ export function evaluateInboundTrust({ toAddress, fromAddress, config, whitelist
 	const list = Array.isArray(whitelist) ? whitelist : [];
 	const allowed = list.some(item => String(item?.email || item || '').trim().toLowerCase() === from);
 	if (!allowed) return { trusted: false, reason: 'sender_not_whitelisted' };
+
 	const spf = String(auth?.spf || '').toLowerCase();
 	const dmarc = String(auth?.dmarc || '').toLowerCase();
 	if (spf !== 'pass' && dmarc !== 'pass') {
 		return { trusted: false, reason: 'mail_auth_not_passed' };
+	}
+
+	const fromDomain = domainOf(from);
+	const mailfromDomain = domainOf(auth?.smtpMailfrom || auth?.smtp_mailfrom || '');
+	const headerFromDomain = domainOf(auth?.headerFrom || auth?.header_from || '');
+	// header.from 缺失时不强行拒绝：DMARC pass 本身已经由接收方校验过 From 域对齐；
+	// 但一旦头里给出了 header.from，就必须与真实 From 域完全一致。
+	const spfAligned = spf === 'pass' && !!fromDomain && mailfromDomain === fromDomain;
+	const dmarcAligned = dmarc === 'pass' && (!headerFromDomain || headerFromDomain === fromDomain);
+	if (!spfAligned && !dmarcAligned) {
+		return { trusted: false, reason: 'mail_auth_not_aligned' };
 	}
 	return { trusted: true, reason: '' };
 }

@@ -19,7 +19,18 @@ export function parseAuthResults(headers = []) {
 		const match = raw.match(new RegExp(`\\b${name}\\s*=\\s*([a-z]+)`, 'i'));
 		return match ? match[1].toLowerCase() : '';
 	};
-	return { spf: pick('spf'), dmarc: pick('dmarc') };
+	// SPF 校验的是信封域（smtp.mailfrom），DMARC 绑定的是 From 头域（header.from）。
+	// 调用方需要拿这两个域与真实 From 域做对齐，否则伪造 From 白名单发件人即可绕过。
+	const pickDomain = name => {
+		const match = raw.match(new RegExp(`\\b${name}\\s*=\\s*([^\\s;()]+)`, 'i'));
+		return match ? match[1].trim().toLowerCase() : '';
+	};
+	return {
+		spf: pick('spf'),
+		dmarc: pick('dmarc'),
+		smtpMailfrom: pickDomain('smtp\\.mailfrom'),
+		headerFrom: pickDomain('header\\.from')
+	};
 }
 
 function plainHtml(html) {

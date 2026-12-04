@@ -32,6 +32,11 @@ function threadKeyOf(row) {
 	return String(row.threadKey ?? row.thread_key ?? '');
 }
 
+// LIKE 通配符转义：搜索 "%" / "_" 时按字面匹配，避免整表命中（与 file-service 口径一致）
+function escapeLike(value) {
+	return String(value).replace(/[\\%_]/g, match => '\\' + match);
+}
+
 /** 收信/恢复：单条 UPSERT 增量维护，不读改写 */
 export async function addToThread(c, row) {
 	if (!inInboxScope(row)) return;
@@ -309,7 +314,7 @@ export function buildSummaryFilters(params) {
 	}
 	const keyword = String(params.text || '').trim();
 	if (keyword) {
-		const like = '%' + keyword + '%';
+		const like = '%' + escapeLike(keyword) + '%';
 		const fieldMap = {
 			subject: ['t.subject'],
 			sender: ['t.name'],
@@ -319,7 +324,7 @@ export function buildSummaryFilters(params) {
 			all: ['t.subject', 't.name', 't.send_email']
 		};
 		const fields = fieldMap[params.searchType] || fieldMap.all;
-		where.push('(' + fields.map(field => `${field} COLLATE NOCASE LIKE ?`).join(' OR ') + ')');
+		where.push('(' + fields.map(field => `${field} COLLATE NOCASE LIKE ? ESCAPE '\\'`).join(' OR ') + ')');
 		for (const _ of fields) binds.push(like);
 	}
 	return { where, binds };

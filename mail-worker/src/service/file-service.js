@@ -10,6 +10,9 @@ import constant from '../const/constant';
 import { referenceConflictMessage } from '../utils/drive-utils';
 
 const MAX_UPLOAD_BYTES = 25 * 1024 * 1024;
+// 文件柜按用户配额：单文件 25MB 只能挡单次，挡不住批量写满 R2 与 user_file 表
+const MAX_USER_TOTAL_BYTES = 1024 * 1024 * 1024;
+const MAX_USER_FILES = 1000;
 
 // 文件柜的类型筛选与展示共用一套扩展名口径；SQL 与 JS 都从这里生成，避免两边不一致
 const TYPE_EXTS = {
@@ -193,6 +196,20 @@ const fileService = {
 		return { list, total: Number(countRow?.total || 0), page, size };
 	},
 
+	// 文件柜用量：上传前校验配额，前端/管理端也可单独查询
+	async usage(c, userId) {
+		const row = await c.env.db.prepare(`
+			SELECT COUNT(*) AS fileCount, COALESCE(SUM(size), 0) AS totalBytes
+			FROM user_file WHERE user_id = ? AND is_del = 0
+		`).bind(userId).first();
+		return {
+			fileCount: Number(row?.fileCount || 0),
+			totalBytes: Number(row?.totalBytes || 0),
+			maxFiles: MAX_USER_FILES,
+			maxTotalBytes: MAX_USER_TOTAL_BYTES
+		};
+	},
+
 	async upload(c, params, userId) {
 		const filename = String(params.filename || '').trim().slice(0, 200);
 		if (!filename) throw new BizError('文件名不能为空', 400);
@@ -209,6 +226,14 @@ const fileService = {
 		}
 		if (!buff.length) throw new BizError('文件内容为空', 400);
 		if (buff.length > MAX_UPLOAD_BYTES) throw new BizError('单个文件不能超过 25MB', 413);
+
+		const usage = await this.usage(c, userId);
+		if (usage.fileCount + 1 > MAX_USER_FILES) {
+			throw new BizError(`文件柜最多保存 ${MAX_USER_FILES} 个文件，请先删除一些文件`, 413);
+		}
+		if (usage.totalBytes + buff.length > MAX_USER_TOTAL_BYTES) {
+			throw new BizError('文件柜空间已用满（上限 1GB），请先删除一些文件', 413);
+		}
 
 		const contentType = /^[\w.+-]+\/[\w.+-]+$/.test(String(params.contentType || ''))
 			? String(params.contentType)

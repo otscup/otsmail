@@ -92,6 +92,9 @@ const requirePerms = [
 	'/regKey/delete',
 	'/regKey/clearNotUse',
 	'/regKey/history',
+	'/share/create',
+	'/file',
+	'/drive',
 	'/ai'
 ];
 
@@ -121,6 +124,9 @@ const premKey = {
 	'reg-key:add': ['/regKey/add'],
 	'reg-key:query': ['/regKey/list','/regKey/history'],
 	'reg-key:delete': ['/regKey/delete','/regKey/clearNotUse'],
+	'share:create': ['/share/create'],
+	'file:use': ['/file'],
+	'drive:use': ['/drive'],
 	'ai:use': ['/ai/reply', '/ai/summary', '/ai/polish', '/ai/classify', '/ai/command', '/ai/agent', '/ai/skills', '/ai/memory', '/ai/schedules', '/ai/reports', '/ai/mcp'],
 };
 

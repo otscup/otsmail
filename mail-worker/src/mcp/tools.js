@@ -437,6 +437,7 @@ export function createToolRegistry(c, userId, options = {}) {
 		untrustedOutput: false,
 		zod: { attId: z.number().describe('附件ID') },
 		async handler({ attId }) {
+			if (!(await requirePerm('email:delete'))) throw new Error(t('unauthorized'));
 			if (!(await allowAction('delete_att'))) throw new Error(t('mcpRateLimit'));
 			const row = await c.env.db.prepare(
 				'SELECT * FROM attachments WHERE att_id = ? AND user_id = ? LIMIT 1'
@@ -476,6 +477,7 @@ export function createToolRegistry(c, userId, options = {}) {
 			allowDownload: z.boolean().optional().describe('是否允许下载')
 		},
 		async handler({ kind, emailId, attId, expireDays, mode, allowDownload }) {
+			if (!(await requirePerm('share:create'))) throw new Error(t('unauthorized'));
 			const shareKind = kind === 'att' ? 1 : 0;
 			if (shareKind === 0) await assertOwnedEmail(emailId);
 			const data = await shareService.create(c, {
