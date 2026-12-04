@@ -97,6 +97,7 @@ const dbInit = {
 		await this.otsmail_45DB(c);
 		await this.otsmail_46DB(c);
 		await this.otsmail_47DB(c);
+		await this.otsmail_48DB(c);
 		await this.otsmail_9DB(c);
 		await settingService.refresh(c);
 		await c.env.kv.put('init_done', '1');
@@ -130,6 +131,7 @@ const dbInit = {
 		await this.otsmail_45DB(c);
 		await this.otsmail_46DB(c);
 		await this.otsmail_47DB(c);
+		await this.otsmail_48DB(c);
 		await settingService.refresh(c);
 
 		return c.json({ ok: true, addedColumns });
@@ -1882,6 +1884,13 @@ async otsmail_5DB(c) {
 						SELECT 1 FROM role_perm rp WHERE rp.role_id = r.role_id AND rp.perm_id = p.perm_id
 					)`)
 		]);
+	},
+
+	// otsmail 迁移：常用发件人统计覆盖索引
+	// 与 migrations/2026-12-05-01-email-type-name-index.sql 同一份 DDL。
+	// analysis-service 按 type + name 分组统计，缺索引时每次全表扫描 email。
+	async otsmail_48DB(c) {
+		await c.env.db.prepare(`CREATE INDEX IF NOT EXISTS idx_email_type_name ON email(type, name);`).run();
 	},
 
 	async otsmail_20DB(c) {

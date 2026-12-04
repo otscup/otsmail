@@ -9,6 +9,11 @@ const SUMMARY_PAGE_MAX = 50;
 const THREAD_DETAIL_LIMIT = 200;
 const WARMUP_LEASE_KEY = 'thread:backfill';
 const WARMUP_LEASE_SECONDS = 240;
+// 回填完成标记：一轮回填全 0 后写入 KV，cron 直接短路，避免每 5 分钟空跑全表扫描。
+// 只做 24 小时复核而不是永久停止，保留自愈能力（漏掉的历史邮件仍会被补回）。
+// 注意：会话规则（deriveThreadKey）变更后需清掉该标记，否则旧 thread_key 不会重算。
+const WARMUP_MARKER_KEY = 'thread:backfill:done';
+const WARMUP_RECHECK_MS = 24 * 60 * 60 * 1000;
 
 /**
  * 会话汇总只覆盖收件箱口径：收到的、未删除、非垃圾邮件。
@@ -251,16 +256,47 @@ async function acquireLease(c, key, seconds) {
 	}
 }
 
+/** 读回填完成标记，返回上次完成的毫秒时间戳；没有标记或 KV 不可用时返回 0 */
+async function readWarmupMarker(c) {
+	try {
+		const marker = await c.env.kv?.get(WARMUP_MARKER_KEY, { type: 'json' });
+		const doneAt = Number(marker?.doneAt);
+		return Number.isFinite(doneAt) && doneAt > 0 ? doneAt : 0;
+	} catch (e) {
+		console.warn('thread backfill marker unavailable', { message: e?.message });
+		return 0;
+	}
+}
+
+async function writeWarmupMarker(c) {
+	try {
+		await c.env.kv?.put(WARMUP_MARKER_KEY, JSON.stringify({ doneAt: Date.now() }));
+	} catch (e) {
+		// 标记只是性能优化，写失败最多退回原来的每轮回填
+		console.warn('thread backfill marker write failed', { message: e?.message });
+	}
+}
+
 /**
  * 后台回填历史会话：由 cron 触发，不再挂在 /email/threads 请求的 waitUntil 上。
  * 每轮只处理一批全局数据；租约 4 分钟，配合 5 分钟 cron 不会重复执行。
+ * 回填已完成后 24 小时内直接短路（只读 KV，不碰 D1）；超过 24 小时复核一次。
  */
 export async function warmupAll(c) {
+	const doneAt = await readWarmupMarker(c);
+	if (doneAt && Date.now() - doneAt < WARMUP_RECHECK_MS) {
+		return { skipped: true, reason: 'completed', keysUpdated: 0, threadsUpdated: 0 };
+	}
 	if (!(await acquireLease(c, WARMUP_LEASE_KEY, WARMUP_LEASE_SECONDS))) {
 		return { skipped: true, keysUpdated: 0, threadsUpdated: 0 };
 	}
 	const keysUpdated = await backfillThreadKeys(c, null, BACKFILL_KEY_MAX);
 	const threadsUpdated = await backfillThreadSummaries(c, null, BACKFILL_SUMMARY_MAX);
+	// 全 0 说明没有待回填数据，写标记让后续 cron 短路；有更新则保持旧标记，
+	// 下一次 cron 因时间戳过期会继续处理，直到补完再落新标记。
+	if (keysUpdated === 0 && threadsUpdated === 0) {
+		await writeWarmupMarker(c);
+	}
 	return { skipped: false, keysUpdated, threadsUpdated };
 }
 
