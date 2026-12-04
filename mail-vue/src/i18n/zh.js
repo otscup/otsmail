@@ -90,6 +90,7 @@ const zh = {
     mailEmptyBody: "选择左侧的邮件开始阅读，或者现在写一封。",
     mailEmptyAccount: "当前账户",
     mailEmptyShortcuts: "快捷键",
+    mailEmptyShortcutHint: "Esc 关闭详情 / 退出输入 · C 写邮件 · / 聚焦搜索",
     add: "添加",
     manage: "管理",
     rename: "改名",

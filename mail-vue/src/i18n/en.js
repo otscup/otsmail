@@ -91,6 +91,7 @@ const en = {
     mailEmptyBody: 'Pick a message on the left, or write one now.',
     mailEmptyAccount: 'Current account',
     mailEmptyShortcuts: 'Shortcuts',
+    mailEmptyShortcutHint: 'Esc close / leave field · C compose · / focus search',
     add: 'Add',
     manage: 'Manage',
     rename: 'Rename',

@@ -1052,7 +1052,7 @@ async function scrollToBottom() {
 }
 
 function onKeydown(event) {
-  if (event.key !== 'Escape') return
+  if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing) return
   if (menuOpen.value) {
     menuOpen.value = false
     return

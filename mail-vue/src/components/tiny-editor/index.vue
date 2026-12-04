@@ -34,7 +34,7 @@ const props = defineProps({
 
 
 const {locale} = useI18n()
-const emit = defineEmits(['change','focus']);
+const emit = defineEmits(['change','focus','escape']);
 const editor = shallowRef(null);
 const isInitialized = ref(false);
 const editorRef = ref(null);
@@ -169,6 +169,15 @@ function initEditor() {
       });
       ed.on('focus', () => {
         emit('focus', focus);
+      })
+      // 编辑器内容在 iframe 里，keydown 不会冒泡到上层 window；
+      // 这里单独把 Esc 抛给写信框，否则焦点在正文时 Esc 永远关不掉写信窗口。
+      ed.on('keydown', (e) => {
+        const native = e.originalEvent || e;
+        const key = native?.key ?? e.key;
+        const keyCode = native?.keyCode ?? e.keyCode;
+        if (native?.isComposing || e.isComposing) return;
+        if (key === 'Escape' || keyCode === 27) emit('escape');
       })
     },
     autofocus: true,

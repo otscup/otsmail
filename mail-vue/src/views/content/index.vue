@@ -327,6 +327,7 @@ import {starAdd, starCancel} from "@/request/star.js";
 import {getExtName, formatBytes} from "@/utils/file-utils.js";
 import {cvtR2Url,toOssDomain} from "@/utils/convert.js";
 import {getIconByName} from "@/utils/icon-utils.js";
+import {hasVisibleOverlay, isImeComposing, isTypingTarget} from "@/utils/shortcut-utils.js";
 import {useSettingStore} from "@/store/setting.js";
 import {allEmailDelete} from "@/request/all-email.js";
 import {useUiStore} from "@/store/ui.js";
@@ -731,8 +732,17 @@ onUnmounted(() => {
 
 function handleKeyDown(event) {
   if (event.key !== 'Escape') return;
+  if (event.defaultPrevented || isImeComposing(event)) return;
   if (showPreview.value) return;
-  if (document.querySelector('.el-message-box')) return;
+  // 附件预览 / 分享等可见弹层交给 Element Plus 自己关
+  if (hasVisibleOverlay()) return;
+  // 输入框内先退出焦点，不直接关详情
+  const active = document.activeElement;
+  if (isTypingTarget(active)) {
+    active.blur();
+    event.preventDefault();
+    return;
+  }
   const writeBox = document.querySelector('.write-box');
   if (writeBox && writeBox.offsetParent !== null) return;
   handleBack();

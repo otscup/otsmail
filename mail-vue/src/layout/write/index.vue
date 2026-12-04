@@ -83,7 +83,7 @@
           </template>
         </el-input-tag>
         <el-input v-model="form.subject" :placeholder="t('subject')" />
-        <tinyEditor :def-value="defValue" ref="editor" @change="change" @focus="focusChange" />
+        <tinyEditor :def-value="defValue" ref="editor" @change="change" @focus="focusChange" @escape="onEditorEscape" />
         <div class="button-item">
           <div class="att-add" @click="chooseFile">
             <Icon icon="iconamoon:attachment-fill" width="24" height="24"/>
@@ -171,6 +171,7 @@ import {useI18n} from "vue-i18n";
 import router from "@/router/index.js";
 import {clearToken} from "@/utils/token-store.js";
 import {ElMessageBox} from "element-plus";
+import {hasVisibleOverlay, isImeComposing, isTypingTarget} from "@/utils/shortcut-utils.js";
 
 defineExpose({
   open,
@@ -773,10 +774,27 @@ function openDraft(draft) {
 }
 
 const handleKeyDown = (event) => {
-  if (event.key === 'Escape') {
-    close()
+  if (event.key !== 'Escape') return;
+  if (event.defaultPrevented || isImeComposing(event)) return;
+  // 写信框没打开时不要空跑 close()，避免误触发存草稿确认
+  if (!show.value) return;
+  // 最近联系人 / 定时发送等弹层开着时，Esc 只关弹层
+  if (hasVisibleOverlay()) return;
+  // 输入框内先退出焦点，不直接丢掉正在写的内容
+  if (isTypingTarget(document.activeElement)) {
+    document.activeElement.blur();
+    event.preventDefault();
+    return;
   }
+  close()
 };
+
+// 正文 iframe 内的 Esc 由 tinyEditor 转出来
+function onEditorEscape() {
+  if (!show.value) return;
+  if (hasVisibleOverlay()) return;
+  close()
+}
 
 function plainEditorText() {
   const html = editor.value?.getContent?.() || form.content || ''
@@ -821,6 +839,20 @@ function close() {
 
   if (form.draftId) {
     draftStore.setDraft = {...toRaw(form)}
+    show.value = false
+    resetForm()
+    return;
+  }
+
+  // 新建写信会预填签名：只有签名、没有收件人/主题/附件时按“未改动”处理，直接关闭，
+  // 否则 Esc / 关闭按钮每次都会弹保存草稿确认。
+  // 用纯文本比较：TinyMCE 会对预填 HTML 做规范化，直接比字符串会永远不相等。
+  const normalize = (html) => String(html || '')
+    .replace(/<br\s*\/?>/gi, '\n').replace(/<[^>]*>/g, ' ')
+    .replace(/&nbsp;/gi, ' ').replace(/\s+/g, ' ').trim();
+  const untouched = normalize(form.content) === normalize(defValue.value);
+  const noMeta = !form.subject && form.receiveEmail.length === 0 && !(form.attachments?.length > 0);
+  if (untouched && noMeta) {
     show.value = false
     resetForm()
     return;

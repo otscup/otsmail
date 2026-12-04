@@ -171,9 +171,14 @@ function toLocalSearchDate(dateValue) {
 }
 
 function handleDocumentKeydown(event) {
-  if (event.key === 'Escape' && visible.value) {
-    closeSearch()
-  }
+  if (event.key !== 'Escape' || !visible.value) return
+  // 日期选择器等弹层自己的 Esc 交给 Element Plus，不能顺手关掉整个筛选面板
+  const target = event.target
+  if (target?.closest?.('.el-picker__popper, .el-picker-panel, .el-overlay, .el-message-box')) return
+  // 标记已处理，避免同一个 Esc 再被详情页当成“关闭详情”
+  event.preventDefault()
+  event.stopPropagation()
+  closeSearch()
 }
 
 function handleDocumentClick(event) {

@@ -49,7 +49,7 @@
         </div>
         <div>
           <dt>{{ $t('mailEmptyShortcuts') }}</dt>
-          <dd>Esc · C · /</dd>
+          <dd class="shortcut-hint">{{ $t('mailEmptyShortcutHint') }}</dd>
         </div>
       </dl>
     </div>
@@ -69,6 +69,7 @@ import {defineOptions, h, onMounted, onUnmounted, reactive, ref, watch} from "vu
 import {sleep} from "@/utils/time-utils.js";
 import {notifyNewEmail} from "@/utils/notify.js";
 import {isEmailEventsLive} from "@/utils/email-events.js";
+import {hasVisibleOverlay, isImeComposing, isTypingTarget} from "@/utils/shortcut-utils.js";
 import router from "@/router/index.js";
 import {Icon} from "@iconify/vue";
 import MailContent from "@/views/content/index.vue";
@@ -116,12 +117,6 @@ onUnmounted(() => {
   window.removeEventListener('keydown', handleShortcut);
 })
 
-function isTypingTarget(el) {
-  if (!el) return false;
-  const tag = el.tagName?.toLowerCase();
-  return tag === 'input' || tag === 'textarea' || tag === 'select' || el.isContentEditable;
-}
-
 function focusSearch() {
   document.querySelector('.header-mail-search input')?.focus();
 }
@@ -131,9 +126,23 @@ function composeFromEmpty() {
 }
 
 function handleShortcut(event) {
-  if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return;
+  if (event.defaultPrevented || isImeComposing(event)) return;
+  if (event.metaKey || event.ctrlKey || event.altKey) return;
+
+  // 弹层可见时交给 Element Plus 自己处理（Esc 关弹窗），不抢它的键盘
+  if (hasVisibleOverlay()) return;
+
+  // Esc：输入框里先退出焦点，详情页的关闭交给 content 组件
+  if (event.key === 'Escape') {
+    const active = document.activeElement;
+    if (isTypingTarget(active)) {
+      active.blur();
+      event.preventDefault();
+    }
+    return;
+  }
+
   if (isTypingTarget(document.activeElement)) return;
-  if (document.querySelector('.el-overlay, .el-message-box')) return;
 
   if (event.key === '/') {
     event.preventDefault();
@@ -371,6 +380,7 @@ function getThreadList(emailId, size, category, page) {
 .empty-meta div { min-width: 0; }
 .empty-meta dt { margin-bottom: 5px; color: var(--rd-faint); font-size: 11px; letter-spacing: .02em; }
 .empty-meta dd { max-width: 260px; margin: 0; overflow: hidden; color: var(--rd-text); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
+.empty-meta dd.shortcut-hint { max-width: none; white-space: normal; overflow: visible; text-overflow: clip; line-height: 1.6; }
 html[data-theme="dark"] .split-empty { background: var(--rd-panel); }
 html[data-theme="dark"] .empty-primary { color: #06111d; }
 @media (max-width:1024px){ .split-empty{display:none} }
