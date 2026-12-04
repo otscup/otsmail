@@ -37,6 +37,24 @@ export function base64Size(base64String) {
     return (base64Length * 3) / 4 - padding;
 }
 
+// 文件柜点击预览：按扩展名决定用哪种预览方式，与邮件详情页现有的预览能力保持一致。
+// office 需要 OnlyOffice / Office Online 支撑，调用方拿不到能力时应提示改为下载。
+const IMAGE_EXTS = ['png', 'jpg', 'jpeg', 'bmp', 'gif', 'jfif', 'webp'];
+const INLINE_EXTS = ['pdf', 'txt', 'text', 'json', 'log', 'xml', 'yml', 'yaml', 'ini'];
+const CSV_EXTS = ['csv', 'tsv'];
+const MARKDOWN_EXTS = ['md', 'markdown'];
+const OFFICE_EXTS = ['doc', 'docx', 'xls', 'xlsx', 'ppt', 'pptx', 'odt', 'ods', 'odp', 'rtf'];
+
+export function previewKind(fileName) {
+    const ext = getExtName(fileName);
+    if (IMAGE_EXTS.includes(ext)) return 'image';
+    if (INLINE_EXTS.includes(ext)) return 'iframe';
+    if (CSV_EXTS.includes(ext)) return 'csv';
+    if (MARKDOWN_EXTS.includes(ext)) return 'markdown';
+    if (OFFICE_EXTS.includes(ext)) return 'office';
+    return '';
+}
+
 export function compressImage(file, config = {}) {
     return new Promise((resolve, reject) => {
 

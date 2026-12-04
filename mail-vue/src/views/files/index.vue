@@ -46,7 +46,8 @@
     </div>
 
     <div v-loading="loading" class="files-list">
-      <div v-for="(row, idx) in files" :key="`${row.source}-${row.fileId || row.attId || idx}`" class="file-row">
+      <div v-for="(row, idx) in files" :key="`${row.source}-${row.fileId || row.attId || idx}`" class="file-row"
+           @click="openPreview(row)">
         <div class="file-icon-box">
           <Icon v-bind="getIconByName(row.filename)" width="22" height="22"/>
         </div>
@@ -79,7 +80,7 @@
             <span>{{ $t('shareDownloads') }} {{ row.downloadCount }}</span>
           </div>
         </div>
-        <div class="file-ops">
+        <div class="file-ops" @click.stop>
           <el-dropdown trigger="click" popper-class="files-more-menu"
                        @command="cmd => onRowCommand(cmd, row)">
             <button type="button" class="file-more-btn" :title="$t('shareMore')" :aria-label="$t('shareMore')">
@@ -87,6 +88,9 @@
             </button>
             <template #dropdown>
               <el-dropdown-menu>
+                <el-dropdown-item command="preview">
+                  <Icon icon="mdi:file-eye-outline" width="16" height="16"/>&nbsp;预览
+                </el-dropdown-item>
                 <el-dropdown-item command="share">
                   <Icon icon="mdi:share-variant-outline" width="16" height="16"/>&nbsp;{{ $t('shareFile') }}
                 </el-dropdown-item>
@@ -162,6 +166,8 @@
 
     <ShareDialog v-model="shareVisible" :target="shareTarget" @created="onShareCreated"/>
 
+    <FilePreview v-model="previewVisible" :file="previewFile"/>
+
     <el-dialog v-model="deleteVisible" :title="$t('shareDelete')" width="480px">
       <div class="delete-body">
         <p class="delete-name">{{ deleteTarget?.filename }}</p>
@@ -231,9 +237,10 @@ import { Icon } from '@iconify/vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { useI18n } from 'vue-i18n'
 import ShareDialog from '@/components/share-dialog/index.vue'
+import FilePreview from '@/components/file-preview/index.vue'
 import { fileList, uploadFile, deleteFile, deleteAttachment, shareList, revokeShare } from '@/request/share.js'
 import { driveStatus as fetchDriveStatus, driveAuthUrl, driveBackupOld, driveRetry, driveDisconnect } from '@/request/drive.js'
-import { formatBytes, fileToBase64 } from '@/utils/file-utils.js'
+import { formatBytes, fileToBase64, previewKind } from '@/utils/file-utils.js'
 import { getIconByName } from '@/utils/icon-utils.js'
 
 const { t } = useI18n()
@@ -251,6 +258,10 @@ const filters = reactive({ source: '', type: '', keyword: '' })
 
 const shareVisible = ref(false)
 const shareTarget = ref(null)
+
+// 点击文件行/文件名预览（与邮件详情页共用同一套内联 / Office 预览能力）
+const previewVisible = ref(false)
+const previewFile = ref(null)
 
 const sharesVisible = ref(false)
 const shares = ref([])
@@ -398,13 +409,24 @@ function download(row) {
   a.remove()
 }
 
+function openPreview(row) {
+  if (!row) return
+  if (!previewKind(row.filename)) {
+    ElMessage({ message: '该格式暂不支持在线预览，请使用右侧菜单下载后查看', type: 'warning', plain: true })
+    return
+  }
+  previewFile.value = { ...row }
+  previewVisible.value = true
+}
+
 function openEmail(row) {
   if (!row?.emailId) return
   router.push({name: 'email', query: {emailId: row.emailId}})
 }
 
 function onRowCommand(cmd, row) {
-  if (cmd === 'share') openShare(row)
+  if (cmd === 'preview') openPreview(row)
+  else if (cmd === 'share') openShare(row)
   else if (cmd === 'download') download(row)
   else if (cmd === 'email') openEmail(row)
   else if (cmd === 'delete') openDelete(row, false)
@@ -639,6 +661,7 @@ onMounted(() => {
   padding: 14px 16px;
   border-top: 1px solid var(--rd-line, #e7e9ee);
   transition: background .15s ease;
+  cursor: pointer;
 }
 .file-row:first-child {
   border-top: 0;
@@ -675,6 +698,11 @@ onMounted(() => {
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
+}
+.file-row:hover .file-name {
+  color: var(--rd-accent, #0a84ff);
+  text-decoration: underline;
+  text-underline-offset: 2px;
 }
 .file-status {
   flex: 0 0 auto;
