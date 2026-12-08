@@ -1463,16 +1463,24 @@ const emailService = {
 				}).from(email)
 					.where(and(eq(email.userId, userId), inArray(email.emailId, chunk)))
 					.all();
-				await orm(c).update(email).set({ category, spam: category === 'spam' ? 1 : 0 })
-					.where(and(eq(email.userId, userId), inArray(email.emailId, chunk))).run();
 				for (const row of rows) {
 					const wasSpam = Number(row.spam) === 1;
 					const willSpam = category === 'spam';
+					// 以「旧 spam 值」作为条件逐行更新：双击或并发提交时，后到的请求拿不到旧状态，
+					// 就不会再对 thread_summary 做一次加减，避免会话计数漂移。
+					const moved = await orm(c).update(email).set({ category, spam: willSpam ? 1 : 0 })
+						.where(and(
+							eq(email.userId, userId),
+							eq(email.emailId, row.emailId),
+							eq(email.spam, row.spam)
+						)).run();
+					const changed = Number(moved?.meta?.changes ?? moved?.changes ?? 0) > 0;
+					if (!changed) continue;
 					if (!wasSpam && willSpam) {
 						await threadService.removeFromThread(c, row);
 					} else if (wasSpam && !willSpam) {
 						await threadService.addToThread(c, { ...row, spam: 0, category });
-					} else {
+					} else if (!willSpam) {
 						await threadService.updateLatestCategory(c, userId, row.threadKey, row.emailId, category);
 					}
 				}
@@ -1606,16 +1614,26 @@ const emailService = {
 		},
 
 		async spamCancel(c, params, userId) {
+			// 只有真正从垃圾邮件切回收件箱的那一次才加回会话汇总，重复提交不会重复计数
 			const row = await orm(c).update(email).set({ spam: 0 })
-				.where(and(eq(email.userId, userId), eq(email.emailId, Number(params.emailId))))
+				.where(and(
+					eq(email.userId, userId),
+					eq(email.emailId, Number(params.emailId)),
+					eq(email.spam, 1)
+				))
 				.returning().get();
 			if (row) await threadService.addToThread(c, row);
 			await this.bumpTotalCache(c, userId);
 		},
 
 		async restore(c, params, userId) {
+			// 仅当邮件确实处于删除状态时才恢复并加回会话汇总，避免重复点击导致计数翻倍
 			const row = await orm(c).update(email).set({ isDel: isDel.NORMAL })
-				.where(and(eq(email.userId, userId), eq(email.emailId, Number(params.emailId))))
+				.where(and(
+					eq(email.userId, userId),
+					eq(email.emailId, Number(params.emailId)),
+					eq(email.isDel, isDel.DELETE)
+				))
 				.returning().get();
 			if (row) await threadService.addToThread(c, row);
 			await this.bumpTotalCache(c, userId);
