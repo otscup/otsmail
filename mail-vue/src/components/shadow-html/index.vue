@@ -28,6 +28,7 @@ const contentBox = ref(null)
 let shadowRoot = null
 const isDark = ref(false)
 let themeObserver = null
+let contentResizeObserver = null
 
 // 图片懒加载：先渲染文字与尺寸占位，图片进入视口（提前 400px）再换成真实 URL。
 // 失败只标记一次，不重试、不反复改写 src。
@@ -405,6 +406,16 @@ function autoScale() {
   if (!shadowContent) return
 
   const parentWidth = parent.offsetWidth
+
+  // 阅读区不可见时（隐藏标签页、布局切换瞬间）宽度为 0，按比例缩放会得到 zoom:0，
+  // 正文会一直“消失”到下一次换信；直接跳过，等 ResizeObserver 拿到真实宽度再缩放。
+  if (!parentWidth) {
+    shadowRoot.host.style.zoom = ''
+    return
+  }
+
+  // 先清掉上一轮 zoom 再测量：scrollWidth 会被 zoom 缩放，带着旧值算会让缩放值来回跳变
+  shadowRoot.host.style.zoom = ''
   fitContentWidth(shadowContent, parentWidth)
   const childWidth = shadowContent.scrollWidth
 
@@ -413,6 +424,16 @@ function autoScale() {
   // 只在内容超出阅读区时缩小，不再把窄内容放大
   const hostElement = shadowRoot.host
   hostElement.style.zoom = childWidth > parentWidth ? parentWidth / childWidth : ''
+}
+
+// 阅读区宽度会随窗口缩放、侧栏收起、单双栏切换变化，必须重新计算列宽与缩放；
+// 否则从宽屏缩到窄屏后，600px 版面会被 overflow:hidden 直接裁掉。
+function observeContentResize() {
+  contentResizeObserver?.disconnect()
+  contentResizeObserver = null
+  if (typeof ResizeObserver === 'undefined' || !contentBox.value) return
+  contentResizeObserver = new ResizeObserver(() => autoScale())
+  contentResizeObserver.observe(contentBox.value)
 }
 
 function ensureShadow() {
@@ -427,12 +448,15 @@ onMounted(() => {
   ensureShadow()
   updateContent()
   autoScale()
+  observeContentResize()
 })
 
 onBeforeUnmount(() => {
   themeObserver?.disconnect()
   imgObserver?.disconnect()
   imgObserver = null
+  contentResizeObserver?.disconnect()
+  contentResizeObserver = null
 })
 
 onUpdated(() => {
