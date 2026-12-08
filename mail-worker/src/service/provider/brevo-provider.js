@@ -40,7 +40,8 @@ export default {
 					'content-type': 'application/json',
 					accept: 'application/json'
 				},
-				body: JSON.stringify(body)
+				body: JSON.stringify(body),
+				signal: AbortSignal.timeout(20000)
 			});
 		} catch (e) {
 			throw new ProviderError(PROVIDER_ERROR.TRANSIENT, `brevo network error: ${e.message}`, { provider: 'brevo' });

@@ -51,7 +51,8 @@ export default {
 					'content-type': 'application/json',
 					accept: 'application/json'
 				},
-				body: JSON.stringify(payload)
+				body: JSON.stringify(payload),
+				signal: AbortSignal.timeout(20000)
 			});
 		} catch (e) {
 			throw new ProviderError(PROVIDER_ERROR.TRANSIENT, `elastic network error: ${e.message}`, { provider: 'elastic' });

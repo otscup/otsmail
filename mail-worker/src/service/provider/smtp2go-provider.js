@@ -69,7 +69,8 @@ export default {
 			response = await fetch(API_URL, {
 				method: 'POST',
 				headers: { 'content-type': 'application/json', accept: 'application/json' },
-				body: JSON.stringify(body)
+				body: JSON.stringify(body),
+				signal: AbortSignal.timeout(20000)
 			});
 		} catch (e) {
 			throw new ProviderError(PROVIDER_ERROR.TRANSIENT, `smtp2go network error: ${e.message}`, { provider: 'smtp2go' });

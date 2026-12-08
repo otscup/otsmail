@@ -69,7 +69,8 @@ export default {
 					accept: 'application/json',
 					authorization: 'Basic ' + btoa(`${config.apiKey}:${config.secret}`)
 				},
-				body: JSON.stringify({ Messages: [message] })
+				body: JSON.stringify({ Messages: [message] }),
+				signal: AbortSignal.timeout(20000)
 			});
 		} catch (e) {
 			throw new ProviderError(PROVIDER_ERROR.TRANSIENT, `mailjet network error: ${e.message}`, { provider: 'mailjet' });

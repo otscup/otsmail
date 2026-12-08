@@ -124,7 +124,8 @@ const driveService = {
 				code,
 				redirect_uri: cfg.redirectUri,
 				grant_type: 'authorization_code'
-			}).toString()
+			}).toString(),
+			signal: AbortSignal.timeout(15000)
 		});
 		const token = await tokenRes.json().catch(() => ({}));
 
@@ -141,7 +142,8 @@ const driveService = {
 		let email = '';
 		try {
 			const userRes = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
-				headers: { Authorization: 'Bearer ' + token.access_token }
+				headers: { Authorization: 'Bearer ' + token.access_token },
+				signal: AbortSignal.timeout(10000)
 			});
 			if (userRes.ok) {
 				const user = await userRes.json();
@@ -188,7 +190,8 @@ const driveService = {
 				client_secret: cfg.clientSecret,
 				refresh_token: refreshToken,
 				grant_type: 'refresh_token'
-			}).toString()
+			}).toString(),
+			signal: AbortSignal.timeout(15000)
 		});
 		const token = await tokenRes.json().catch(() => ({}));
 
@@ -210,7 +213,8 @@ const driveService = {
 			headers: {
 				Authorization: 'Bearer ' + token,
 				...(init.headers || {})
-			}
+			},
+			signal: init.signal || AbortSignal.timeout(20000)
 		});
 		const data = await res.json().catch(() => ({}));
 		if (!res.ok) {
@@ -263,7 +267,8 @@ const driveService = {
 				'X-Upload-Content-Type': contentType,
 				'X-Upload-Content-Length': String(bytes.byteLength)
 			},
-			body: JSON.stringify({ name: filename, parents: [folderId] })
+			body: JSON.stringify({ name: filename, parents: [folderId] }),
+			signal: AbortSignal.timeout(20000)
 		});
 
 		if (!initRes.ok) {
@@ -280,7 +285,8 @@ const driveService = {
 				'Content-Type': contentType,
 				'Content-Length': String(bytes.byteLength)
 			},
-			body: bytes
+			body: bytes,
+			signal: AbortSignal.timeout(60000)
 		});
 		const data = await putRes.json().catch(() => ({}));
 		if (!putRes.ok || !data?.id) {
