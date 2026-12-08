@@ -108,7 +108,13 @@ async function verify(c, url, userId, exp, sig) {
 		{ name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
 	const bytes = await crypto.subtle.sign('HMAC', key, encoder.encode(payload));
 	const expected = new Uint8Array(bytes);
-	const actual = Uint8Array.from(atob(sig.replace(/-/g, '+').replace(/_/g, '/').padEnd(Math.ceil(sig.length / 4) * 4, '=')), ch => ch.charCodeAt(0));
+	let actual;
+	try {
+		actual = Uint8Array.from(atob(sig.replace(/-/g, '+').replace(/_/g, '/').padEnd(Math.ceil(sig.length / 4) * 4, '=')), ch => ch.charCodeAt(0));
+	} catch (e) {
+		// 畸形 sig（含非法 base64 字符）应当按验签失败返回 403，而不是抛异常变 500
+		return false;
+	}
 	if (expected.length !== actual.length) return false;
 	let diff = 0;
 	for (let i = 0; i < expected.length; i++) diff |= expected[i] ^ actual[i];

@@ -31,6 +31,7 @@ describe('image proxy', () => {
 		const sig = parsed.searchParams.get('sig');
 		expect(await proxyService.verify(c, url, '7', exp, sig)).toBe(true);
 		expect(await proxyService.verify(c, url, '7', exp, 'bad')).toBe(false);
+		expect(await proxyService.verify(c, url, '7', exp, '%%%invalid%%%')).toBe(false);
 		expect(await proxyService.verify(c, url, '8', exp, sig)).toBe(false);
 	});
 
