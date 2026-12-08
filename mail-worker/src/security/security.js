@@ -40,7 +40,7 @@ const exclude = [
 	'/.well-known'
 ];
 
-const requirePerms = [
+export const requirePerms = [
 	'/email/send',
 	'/email/schedule',
 	'/email/retry',
@@ -53,11 +53,13 @@ const requirePerms = [
 	'/analysis/echarts',
 	'/analysis/usage',
 	'/analysis/cloudflare',
+	'/analysis/insight',
 	'/update/check',
 	'/role/add',
 	'/role/list',
 	'/role/delete',
 	'/role/tree',
+	'/role/selectUse',
 	'/role/set',
 	'/role/setDefault',
 	'/allEmail/list',
@@ -98,7 +100,7 @@ const requirePerms = [
 	'/ai'
 ];
 
-const premKey = {
+export const premKey = {
 	'email:delete': ['/email/delete', '/email/clearDeleted'],
 	'email:send': ['/email/send', '/email/schedule', '/email/retry'],
 	'account:add': ['/account/add'],
@@ -107,7 +109,7 @@ const premKey = {
 	'my:delete': ['/my/delete'],
 	'role:add': ['/role/add'],
 	'role:set': ['/role/set','/role/setDefault'],
-	'role:query': ['/role/list', '/role/tree'],
+	'role:query': ['/role/list', '/role/tree', '/role/selectUse'],
 	'role:delete': ['/role/delete'],
 	'user:query': ['/user/list','/user/allAccount','/user/permList'],
 	'user:add': ['/user/add'],
