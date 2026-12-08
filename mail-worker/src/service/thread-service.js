@@ -418,11 +418,12 @@ export async function threadDetail(c, params) {
 			substr(COALESCE(e.text, ''), 1, 300) AS text
 		FROM email e
 		WHERE e.user_id = ? AND e.thread_key = ? AND e.is_del = 0
-		ORDER BY e.email_id ASC
+		ORDER BY e.email_id DESC
 		LIMIT ?
 	`).bind(userId, threadKey, THREAD_DETAIL_LIMIT).all();
 
-	return { threadKey, list: rows.results || [] };
+	// 超过上限的会话优先保留最新邮件；对外仍按时间正序返回，与旧行为保持一致
+	return { threadKey, list: (rows.results || []).reverse() };
 }
 
 export const __test__ = {
