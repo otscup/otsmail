@@ -1082,11 +1082,16 @@ const emailService = {
 	},
 
 	updateEmailStatus(c, params) {
-		const { status, resendEmailId, message } = params;
+		const { status, resendEmailId, message, excludeStatuses } = params;
+		const conditions = [eq(email.resendEmailId, resendEmailId)];
+		// Webhook 事件可能乱序到达：非终态事件不允许覆盖已投递/退信/投诉/失败的邮件
+		if (Array.isArray(excludeStatuses) && excludeStatuses.length) {
+			conditions.push(notInArray(email.status, excludeStatuses));
+		}
 		return orm(c).update(email).set({
 			status: status,
 			message: message
-		}).where(eq(email.resendEmailId, resendEmailId)).returning().get();
+		}).where(and(...conditions)).returning().get();
 	},
 
 	async selectUserEmailCountList(c, userIds, type, del = isDel.NORMAL) {
